@@ -1,0 +1,1904 @@
+[semantic]
+mechanism_conditions = ["prescribed confining field"]
+version = 1
+model_id = "a_controlled_electrostatic_donor"
+
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "command1"
+
+        [semantic.computed_processes.expression]
+        root = "bounded"
+
+            [semantic.computed_processes.expression.nodes.error]
+            shape = "scalar"
+            args = ["$target", "scaled"]
+            unit = "W"
+            op = "subtract"
+
+            [semantic.computed_processes.expression.nodes.bounded]
+            shape = "scalar"
+            args = ["positive", "$limit"]
+            unit = "W"
+            op = "minimum"
+
+            [semantic.computed_processes.expression.nodes.scaled]
+            shape = "scalar"
+            args = ["$feedback", "$gain"]
+            unit = "W"
+            op = "multiply"
+
+            [semantic.computed_processes.expression.nodes.positive]
+            shape = "scalar"
+            args = ["error", "$zero"]
+            unit = "W"
+            op = "maximum"
+
+        [semantic.computed_processes.inputs]
+        zero = "parameter:zero_W"
+        target = "parameter:target1"
+        feedback = "store:sensor1"
+        gain = "parameter:unit_gain"
+        limit = "parameter:max1"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "useful1"
+
+        [semantic.computed_processes.expression]
+        root = "useful"
+
+            [semantic.computed_processes.expression.nodes.useful]
+            shape = "scalar"
+            args = ["positive", "cap"]
+            unit = "W"
+            op = "minimum"
+
+            [semantic.computed_processes.expression.nodes.cap0]
+            shape = "scalar"
+            args = ["$reserve", "$release"]
+            unit = "W"
+            op = "divide"
+
+            [semantic.computed_processes.expression.nodes.positive]
+            shape = "scalar"
+            args = ["$act", "$zero"]
+            unit = "W"
+            op = "maximum"
+
+            [semantic.computed_processes.expression.nodes.cap]
+            shape = "scalar"
+            args = ["cap0", "$eta"]
+            unit = "W"
+            op = "multiply"
+
+        [semantic.computed_processes.inputs]
+        act = "store:actuator1"
+        reserve = "store:reserve1"
+        release = "parameter:release1"
+        zero = "parameter:zero_W"
+        eta = "parameter:efficiency1"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "command2"
+
+        [semantic.computed_processes.expression]
+        root = "bounded"
+
+            [semantic.computed_processes.expression.nodes.error]
+            shape = "scalar"
+            args = ["$target", "scaled"]
+            unit = "W"
+            op = "subtract"
+
+            [semantic.computed_processes.expression.nodes.bounded]
+            shape = "scalar"
+            args = ["positive", "$limit"]
+            unit = "W"
+            op = "minimum"
+
+            [semantic.computed_processes.expression.nodes.scaled]
+            shape = "scalar"
+            args = ["$feedback", "$gain"]
+            unit = "W"
+            op = "multiply"
+
+            [semantic.computed_processes.expression.nodes.positive]
+            shape = "scalar"
+            args = ["error", "$zero"]
+            unit = "W"
+            op = "maximum"
+
+        [semantic.computed_processes.inputs]
+        zero = "parameter:zero_W"
+        target = "parameter:target2"
+        feedback = "store:sensor2"
+        gain = "parameter:unit_gain"
+        limit = "parameter:max2"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "useful2"
+
+        [semantic.computed_processes.expression]
+        root = "useful"
+
+            [semantic.computed_processes.expression.nodes.useful]
+            shape = "scalar"
+            args = ["positive", "cap"]
+            unit = "W"
+            op = "minimum"
+
+            [semantic.computed_processes.expression.nodes.cap0]
+            shape = "scalar"
+            args = ["$reserve", "$release"]
+            unit = "W"
+            op = "divide"
+
+            [semantic.computed_processes.expression.nodes.positive]
+            shape = "scalar"
+            args = ["$act", "$zero"]
+            unit = "W"
+            op = "maximum"
+
+            [semantic.computed_processes.expression.nodes.cap]
+            shape = "scalar"
+            args = ["cap0", "$eta"]
+            unit = "W"
+            op = "multiply"
+
+        [semantic.computed_processes.inputs]
+        act = "store:actuator2"
+        reserve = "store:reserve2"
+        release = "parameter:release2"
+        zero = "parameter:zero_W"
+        eta = "parameter:efficiency2"
+    [[semantic.computed_processes]]
+    layer = "G1"
+    id = "velocity"
+
+        [semantic.computed_processes.expression]
+        root = "v"
+
+            [semantic.computed_processes.expression.nodes.v]
+            shape = "scalar"
+            args = ["$momentum", "$mass"]
+            unit = "m/s"
+            op = "divide"
+
+        [semantic.computed_processes.inputs]
+        momentum = "store:moving_momentum"
+        mass = "parameter:mass"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "drive_force1"
+
+        [semantic.computed_processes.expression]
+        root = "f"
+
+            [semantic.computed_processes.expression.nodes.f]
+            shape = "scalar"
+            args = ["$power", "$velocity"]
+            unit = "N"
+            op = "divide"
+
+        [semantic.computed_processes.inputs]
+        power = "process:useful1"
+        velocity = "process:velocity"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "drive_work1"
+
+        [semantic.computed_processes.expression]
+        root = "p"
+
+            [semantic.computed_processes.expression.nodes.p]
+            shape = "scalar"
+            args = ["$force", "$velocity"]
+            unit = "W"
+            op = "multiply"
+
+        [semantic.computed_processes.inputs]
+        force = "process:drive_force1"
+        velocity = "process:velocity"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "drive_force2"
+
+        [semantic.computed_processes.expression]
+        root = "f"
+
+            [semantic.computed_processes.expression.nodes.f]
+            shape = "scalar"
+            args = ["$power", "$velocity"]
+            unit = "N"
+            op = "divide"
+
+        [semantic.computed_processes.inputs]
+        power = "process:useful2"
+        velocity = "process:velocity"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "drive_work2"
+
+        [semantic.computed_processes.expression]
+        root = "p"
+
+            [semantic.computed_processes.expression.nodes.p]
+            shape = "scalar"
+            args = ["$force", "$velocity"]
+            unit = "W"
+            op = "multiply"
+
+        [semantic.computed_processes.inputs]
+        force = "process:drive_force2"
+        velocity = "process:velocity"
+    [[semantic.computed_processes]]
+    layer = "G1"
+    id = "friction_power"
+
+        [semantic.computed_processes.expression]
+        root = "p"
+
+            [semantic.computed_processes.expression.nodes.p]
+            shape = "scalar"
+            args = ["$force", "$velocity"]
+            unit = "W"
+            op = "multiply"
+
+        [semantic.computed_processes.inputs]
+        force = "parameter:friction"
+        velocity = "process:velocity"
+    [[semantic.computed_processes]]
+    layer = "G1"
+    id = "iec_ion_loss_rate"
+    required_closure_category = "iec_test_ion_particle_loss"
+
+        [semantic.computed_processes.inputs]
+        charge_number = "parameter:legacy_parameter_iec_ion_upscatter_loss_charge_number"
+        temperature_from = "temperature:ion_thermal_energy"
+        well_depth = "parameter:legacy_parameter_iec_ion_upscatter_loss_well_depth_eV"
+        particle_number = "parameter:legacy_parameter_iec_ion_upscatter_loss_particle_number"
+        tau_ii = "parameter:legacy_parameter_iec_ion_upscatter_loss_tau_ii_s"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "ideal_sensor_rate"
+
+        [semantic.computed_processes.expression]
+        root = "rate"
+
+            [semantic.computed_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["difference", "$tau"]
+            unit = "K/s"
+            op = "divide"
+
+            [semantic.computed_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$plasma", "$measured"]
+            unit = "K"
+            op = "subtract"
+
+        [semantic.computed_processes.inputs]
+        measured = "store:ideal_temperature_sensor"
+        tau = "parameter:sensor_tau"
+        plasma = "temperature:ion_thermal_energy"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "ideal_heater_command"
+
+        [semantic.computed_processes.expression]
+        root = "command"
+
+            [semantic.computed_processes.expression.nodes.above_floor]
+            shape = "scalar"
+            args = ["unbounded", "$floor"]
+            unit = "W"
+            op = "maximum"
+
+            [semantic.computed_processes.expression.nodes.unbounded]
+            shape = "scalar"
+            args = ["$baseline", "correction"]
+            unit = "W"
+            op = "add"
+
+            [semantic.computed_processes.expression.nodes.error]
+            shape = "scalar"
+            args = ["$target", "$measured"]
+            unit = "K"
+            op = "subtract"
+
+            [semantic.computed_processes.expression.nodes.correction]
+            shape = "scalar"
+            args = ["error", "$gain"]
+            unit = "W"
+            op = "multiply"
+
+            [semantic.computed_processes.expression.nodes.command]
+            shape = "scalar"
+            args = ["above_floor", "$ceiling"]
+            unit = "W"
+            op = "minimum"
+
+        [semantic.computed_processes.inputs]
+        floor = "parameter:heater_floor"
+        measured = "store:ideal_temperature_sensor"
+        ceiling = "parameter:heater_ceiling"
+        target = "parameter:temperature_setpoint"
+        baseline = "parameter:heater_baseline"
+        gain = "parameter:heater_gain"
+    [[semantic.computed_processes]]
+    layer = "G3"
+    id = "ideal_actuator_rate"
+
+        [semantic.computed_processes.expression]
+        root = "rate"
+
+            [semantic.computed_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["difference", "$tau"]
+            unit = "W/s"
+            op = "divide"
+
+            [semantic.computed_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$command", "$actual"]
+            unit = "W"
+            op = "subtract"
+
+        [semantic.computed_processes.inputs]
+        command = "process:ideal_heater_command"
+        actual = "store:ideal_heater_actuator"
+        tau = "parameter:actuator_tau"
+
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G1"
+    id = "kinetic_energy"
+    thermal = false
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    account_class = "mechanical_inventory"
+    unit = "J"
+    initial_value = 2.0
+    reference_scale = 3.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "loss"
+    thermal = false
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    account_class = "thermal_inventory"
+    unit = "J"
+    initial_value = 1.0
+    reference_scale = 5.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "reserve1"
+    thermal = false
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    account_class = "electrical_resource_inventory"
+    unit = "J"
+    initial_value = 0.2
+    reference_scale = 2.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "sensor1"
+    thermal = false
+    quantity = "power"
+    region_id = "system"
+    ownership = "system"
+    account_class = "sensor_state"
+    unit = "W"
+    initial_value = 0.0
+    reference_scale = 3.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "actuator1"
+    thermal = false
+    quantity = "power"
+    region_id = "system"
+    ownership = "system"
+    account_class = "actuator_state"
+    unit = "W"
+    initial_value = 0.0
+    reference_scale = 3.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "reserve2"
+    thermal = false
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    account_class = "electrical_resource_inventory"
+    unit = "J"
+    initial_value = 0.8
+    reference_scale = 2.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "sensor2"
+    thermal = false
+    quantity = "power"
+    region_id = "system"
+    ownership = "system"
+    account_class = "sensor_state"
+    unit = "W"
+    initial_value = 0.0
+    reference_scale = 3.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "nonnegative"
+    shape = "scalar"
+    layer = "G3"
+    id = "actuator2"
+    thermal = false
+    quantity = "power"
+    region_id = "system"
+    ownership = "system"
+    account_class = "actuator_state"
+    unit = "W"
+    initial_value = 0.0
+    reference_scale = 3.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    shape = "scalar"
+    layer = "G1"
+    id = "moving_momentum"
+    thermal = false
+    quantity = "momentum"
+    region_id = "system"
+    ownership = "mechanical"
+    account_class = "momentum_state"
+    unit = "kg m/s"
+    initial_value = 2.0
+    reference_scale = 2.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "signed"
+    shape = "scalar"
+    layer = "G1"
+    id = "support_momentum"
+    thermal = false
+    quantity = "momentum"
+    region_id = "system"
+    ownership = "mechanical"
+    account_class = "momentum_state"
+    unit = "kg m/s"
+    initial_value = 0.0
+    reference_scale = 2.0
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    temperature_domain_K = [1.0, 10000.0]
+    shape = "scalar"
+    heat_capacity = 10000.0
+    layer = "G1"
+    id = "wall_store_1"
+    thermal = true
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    heat_capacity_unit = "J/K"
+    account_class = "thermal_inventory"
+    unit = "J"
+    initial_value = 5.0e6
+    reference_scale = 5.0e6
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    temperature_domain_K = [1.0, 10000.0]
+    shape = "scalar"
+    heat_capacity = 10000.0
+    layer = "G1"
+    id = "wall_store_2"
+    thermal = true
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    heat_capacity_unit = "J/K"
+    account_class = "thermal_inventory"
+    unit = "J"
+    initial_value = 4.0e6
+    reference_scale = 5.0e6
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    temperature_domain_K = [1.0, 10000.0]
+    shape = "scalar"
+    heat_capacity = 10000.0
+    layer = "G1"
+    id = "wall_store_3"
+    thermal = true
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    heat_capacity_unit = "J/K"
+    account_class = "thermal_inventory"
+    unit = "J"
+    initial_value = 3.0e6
+    reference_scale = 5.0e6
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    temperature_domain_K = [1.0, 10000.0]
+    shape = "scalar"
+    heat_capacity = 10000.0
+    layer = "G1"
+    id = "wall_store_4"
+    thermal = true
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "system"
+    ownership = "system"
+    heat_capacity_unit = "J/K"
+    account_class = "thermal_inventory"
+    unit = "J"
+    initial_value = 2.0e6
+    reference_scale = 5.0e6
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    temperature_domain_K = [2.0e6, 4.0e7]
+    shape = "scalar"
+    heat_capacity = 2.0709735e-9
+    id = "ion_thermal_energy"
+    thermal = true
+    energy_role = "inventory"
+    quantity = "energy"
+    region_id = "iec_core"
+    ownership = "system_store"
+    heat_capacity_unit = "J/K"
+    account_class = "thermal_inventory"
+    unit = "J"
+    initial_value = 0.020709735
+    reference_scale = 0.020709735
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    shape = "scalar"
+    layer = "G1"
+    id = "iec_particle_inventory"
+    quantity = "particle_inventory"
+    region_id = "iec_core"
+    ownership = "system"
+    unit = "1"
+    initial_value = 1.0e14
+    reference_scale = 1.0e14
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    shape = "scalar"
+    layer = "G3"
+    id = "ideal_temperature_sensor"
+    quantity = "temperature"
+    region_id = "iec_core"
+    ownership = "system"
+    account_class = "sensor_state"
+    unit = "K"
+    initial_value = 1.0e7
+    reference_scale = 1.0e7
+    [[semantic.stores]]
+    initial_role = "independent"
+    physical_domain = "positive"
+    shape = "scalar"
+    layer = "G3"
+    id = "ideal_heater_actuator"
+    quantity = "power"
+    region_id = "iec_core"
+    ownership = "system"
+    account_class = "actuator_state"
+    unit = "W"
+    initial_value = 1000.0
+    reference_scale = 1000.0
+
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "zero_W"
+    unit = "W"
+    value = 0.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "unit_gain"
+    unit = "1"
+    value = 1.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "target1"
+    unit = "W"
+    value = 5.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "max1"
+    unit = "W"
+    value = 3.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "tau_sensor1"
+    unit = "s"
+    value = 0.12
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "tau_actuator1"
+    unit = "s"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "slew1"
+    unit = "W/s"
+    value = 8.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "negative_slew1"
+    unit = "W/s"
+    value = -8.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "release1"
+    unit = "s"
+    value = 0.2
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "efficiency1"
+    unit = "1"
+    value = 0.8
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "loss_ratio1"
+    unit = "1"
+    value = 0.25
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "charge1"
+    unit = "W"
+    value = 0.3
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "target2"
+    unit = "W"
+    value = 5.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "max2"
+    unit = "W"
+    value = 2.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "tau_sensor2"
+    unit = "s"
+    value = 0.2
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "tau_actuator2"
+    unit = "s"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "slew2"
+    unit = "W/s"
+    value = 5.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "negative_slew2"
+    unit = "W/s"
+    value = -5.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "release2"
+    unit = "s"
+    value = 0.2
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "efficiency2"
+    unit = "1"
+    value = 0.75
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "loss_ratio2"
+    unit = "1"
+    value = 0.3333333333333333
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "charge2"
+    unit = "W"
+    value = 0.4
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "mass"
+    unit = "kg"
+    value = 1.0
+
+        [semantic.parameters.domain]
+        lower_inclusive = false
+        lower = 0.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "friction"
+    unit = "N"
+    value = 0.2
+
+        [semantic.parameters.domain]
+        lower = 0.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "export_power"
+    unit = "W"
+    value = 0.2
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_1_conductivity"
+    unit = "W/(m K)"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_1_inner_radius"
+    unit = "m"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_1_outer_radius"
+    unit = "m"
+    value = 0.12
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_1_axial_length"
+    unit = "m"
+    value = 0.001
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_1_diffusivity"
+    unit = "m^2/s"
+    value = 1.0e-5
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_1_variation_time"
+    unit = "s"
+    value = 10000.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_2_conductivity"
+    unit = "W/(m K)"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_2_inner_radius"
+    unit = "m"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_2_outer_radius"
+    unit = "m"
+    value = 0.13
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_2_axial_length"
+    unit = "m"
+    value = 0.001
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_2_diffusivity"
+    unit = "m^2/s"
+    value = 1.0e-5
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_2_variation_time"
+    unit = "s"
+    value = 10000.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_3_conductivity"
+    unit = "W/(m K)"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_3_inner_radius"
+    unit = "m"
+    value = 0.1
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_3_outer_radius"
+    unit = "m"
+    value = 0.13
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_3_axial_length"
+    unit = "m"
+    value = 0.001
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_3_diffusivity"
+    unit = "m^2/s"
+    value = 1.0e-5
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "wall_3_variation_time"
+    unit = "s"
+    value = 10000.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "legacy_parameter_iec_ion_upscatter_loss_charge_number"
+    unit = "1"
+    value = 1.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "legacy_parameter_iec_ion_upscatter_loss_tau_ii_s"
+    unit = "s"
+    value = 1.0e-6
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "legacy_parameter_iec_ion_upscatter_loss_particle_number"
+    unit = "1"
+    value = 1.0e14
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "legacy_parameter_heater_input_source_power_W"
+    unit = "W"
+    value = 1000.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "legacy_parameter_iec_ion_upscatter_loss_well_depth_eV"
+    unit = "eV"
+    value = 1723.466652429
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "iec_feed_energy_per_ion"
+    unit = "J"
+    value = 1.602176634e-19
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "iec_wall_conductance"
+    unit = "W/K"
+    value = 1.0e-6
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "sensor_tau"
+    unit = "s"
+    value = 1.0e-5
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "actuator_tau"
+    unit = "s"
+    value = 2.0e-5
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "temperature_setpoint"
+    unit = "K"
+    value = 1.0e7
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "heater_baseline"
+    unit = "W"
+    value = 1000.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "heater_gain"
+    unit = "W/K"
+    value = 0.0002
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "heater_floor"
+    unit = "W"
+    value = 100.0
+    [[semantic.parameters]]
+    shape = "scalar"
+    id = "heater_ceiling"
+    unit = "W"
+    value = 2000.0
+
+    [[semantic.constraints]]
+    name = "assumed momentum limit"
+    comparison = "<="
+    threshold_basis = "ideal synthetic task limit, not a hardware rating"
+    threshold = 2.1
+    diagnostic = "value"
+    process_id = "moving_momentum"
+    id = "momentum_limit"
+    unit = "kg m/s"
+    required = true
+    [[semantic.constraints]]
+    name = "assumed heat inventory limit"
+    comparison = "<="
+    threshold_basis = "ideal synthetic task limit, not a material rating"
+    threshold = 5.0
+    diagnostic = "value"
+    process_id = "loss"
+    id = "thermal_limit"
+    unit = "J"
+    required = true
+
+    [semantic.physical_task]
+    energy_boundary = "original heater and particle escape, declared particle makeup, thermal/electrical task boundaries"
+    required_material_contributions = ["iec_escape_particles:iec_particle_inventory", "iec_feed_particles:iec_particle_inventory"]
+    required_objectives = ["gain_at_least_one", "adjusted_nonnegative"]
+    material_inventories = ["iec_particle_inventory"]
+    scope = "ideal fixed-potential IEC test-ion thermal subsystem with explicit particle makeup and coupled thermal/electrical task; no whole-device energy claim"
+    missing_physics = ["support is stationary infinite-mass momentum reservoir", "friction is a declared ideal constant, not hardware validated", "first-order sensor lag is not verified hardware delay or bandwidth", "no circuit, field, material or engineering thresholds are implied", "backward Euler kinetic-energy identity has a discrete defect", "thermal sink is ideal prescribed power; no entropy, material or hardware validation", "cylinder model assumes quasi-steady conduction and unverified prior transient decay", "ideal fixed-N IEC test-ion model with identical particle escape and makeup; feed thermal energy explicitly 1 eV per ion; real fueling and charge dynamics are unmodeled", "electrostatic potential is a prescribed fixed external parameter; field energy, potential sustain cost and external power source are outside the task and unknown", "additional IEC-to-wall coupling is an illustrative 1e-6 W/K ideal conductance, not measured hardware", "ideal temperature sensor and bounded actuator with declared lags and gain; no hardware delay, actuator power consumption or controller validation is established"]
+    required_material_contributions_basis = "original fixed-N IEC model requires identical dynamically varying escaped and replenished ion flows"
+    required_engineering_constraints = ["momentum_limit", "thermal_limit"]
+
+        [semantic.physical_task.legacy_runtime_guards.iec_ion_upscatter_loss]
+        from_capacity = 2.0709735e-9
+        to_capacity_unit = "J/K"
+        temperature_min_K = 2.0e6
+        from_energy_unit = "J"
+        from_store = "ion_thermal_energy"
+        to_store = ""
+        additional_applicability = []
+        temperature_max_inclusive = true
+        to_capacity = 0.0
+        process_id = "iec_ion_upscatter_loss"
+        closure_id = "rider_single_species_test_ion"
+        to_energy_unit = "J"
+        temperature_max_K = 4.0e7
+        from_capacity_unit = "J/K"
+
+        [semantic.physical_task.legacy_runtime_guards.heater_input]
+        from_capacity = 2.0709735e-9
+        to_capacity_unit = "J/K"
+        temperature_min_K = 2.0e6
+        from_energy_unit = "J"
+        from_store = "ion_thermal_energy"
+        to_store = ""
+        additional_applicability = []
+        temperature_max_inclusive = true
+        to_capacity = 0.0
+        process_id = "heater_input"
+        closure_id = "fixed_iec_heater"
+        to_energy_unit = "J"
+        temperature_max_K = 4.0e7
+        from_capacity_unit = "J/K"
+
+        [[semantic.physical_task.failure_attribution_rules]]
+        kind = "driver_cost_ratio"
+        threshold_basis = "predeclared ideal branch-one external-input-to-heat-output limit"
+        input_boundary = "recharge_boundary1"
+        maximum_ratio = 1.0
+        output_boundary = "heat_out"
+        id = "branch1_cost"
+
+        [[semantic.physical_task.conversion_constraints]]
+        loss_ratio_parameter = "loss_ratio1"
+        efficiency_parameter = "efficiency1"
+        [[semantic.physical_task.conversion_constraints]]
+        loss_ratio_parameter = "loss_ratio2"
+        efficiency_parameter = "efficiency2"
+
+        [semantic.physical_task.boundary_categories]
+        heat_out = "heat"
+        recharge_boundary1 = "electric"
+        external_heater = "electric"
+        recharge_boundary2 = "electric"
+        iec_makeup_material = "material"
+        upscattered_ion_escape = "material"
+
+        [semantic.physical_task.system_energy_contract]
+        complete_boundary = true
+        scope = "ideal resource, mechanical and thermal inventories and declared external ports"
+        required_contributions = ["useful_transfer1:reserve1", "useful_transfer1:kinetic_energy", "conversion_loss1:reserve1", "conversion_loss1:loss", "recharge1:reserve1", "useful_transfer2:reserve2", "useful_transfer2:kinetic_energy", "conversion_loss2:reserve2", "conversion_loss2:loss", "recharge2:reserve2", "friction_heat:kinetic_energy", "friction_heat:loss", "thermal_export:loss", "wall_transfer_1:wall_store_1", "wall_transfer_1:wall_store_2", "wall_transfer_2:wall_store_2", "wall_transfer_2:wall_store_3", "wall_transfer_3:wall_store_3", "wall_transfer_3:wall_store_4", "iec_ion_upscatter_loss:ion_thermal_energy", "heater_input:ion_thermal_energy", "iec_feed_thermal_energy:ion_thermal_energy", "iec_wall_transfer:ion_thermal_energy", "iec_wall_transfer:wall_store_1"]
+        release_processes = []
+        required_contributions_basis = "both resource branches, their conversion losses, friction transfer, recharge and heat output are required by this ideal task"
+
+            [[semantic.physical_task.system_energy_contract.gains]]
+            meaning = "thermal output divided by total electric recharge in the window"
+            id = "heat_per_recharge"
+            denominator_boundaries = ["recharge_boundary1", "recharge_boundary2"]
+            numerator_boundaries = ["heat_out"]
+
+            [semantic.physical_task.system_energy_contract.inventory_owners]
+            wall_store_2 = "ideal thermal inventory 2"
+            ion_thermal_energy = "original declared IEC ion thermal inventory"
+            reserve2 = "resource two"
+            wall_store_4 = "ideal thermal inventory 4"
+            wall_store_1 = "ideal thermal inventory 1"
+            kinetic_energy = "ideal kinetic inventory"
+            loss = "ideal heat inventory"
+            wall_store_3 = "ideal thermal inventory 3"
+            reserve1 = "resource one"
+
+        [[semantic.physical_task.time_step_constraints]]
+        time_constant_parameter = "tau_sensor1"
+        maximum_step_fraction = 0.25
+        [[semantic.physical_task.time_step_constraints]]
+        time_constant_parameter = "tau_actuator1"
+        maximum_step_fraction = 0.25
+        [[semantic.physical_task.time_step_constraints]]
+        time_constant_parameter = "tau_sensor2"
+        maximum_step_fraction = 0.25
+        [[semantic.physical_task.time_step_constraints]]
+        time_constant_parameter = "tau_actuator2"
+        maximum_step_fraction = 0.25
+
+        [[semantic.physical_task.objectives]]
+        comparison = ">="
+        threshold_basis = "predeclared ideal gain target, not a hardware validation"
+        metric = "energy_gain"
+        threshold = 1.0
+        required = true
+        id = "gain_at_least_one"
+        unit = "1"
+        gain_id = "heat_per_recharge"
+        [[semantic.physical_task.objectives]]
+        comparison = ">="
+        threshold_basis = "predeclared nonnegative inventory-adjusted finite-window energy target, not cycle net"
+        metric = "inventory_adjusted_useful_net"
+        threshold = 0.0
+        absolute_resolution = 0.0001
+        required = true
+        id = "adjusted_nonnegative"
+        unit = "J"
+
+        [semantic.physical_task.absent_boundary_categories]
+        mechanical = "mechanical work is internal and ideal support is part of the model"
+
+        [semantic.physical_task.boundary_uses]
+        heat_out = "useful_output"
+        recharge_boundary1 = "input"
+        external_heater = "input"
+        recharge_boundary2 = "input"
+        iec_makeup_material = "input"
+        upscattered_ion_escape = "loss"
+
+        [semantic.physical_task.stability_evaluation]
+        window = true
+        equilibrium = false
+
+        [semantic.physical_task.legacy_selected_closures]
+        iec_ion_upscatter_loss = "rider_single_species_test_ion"
+        heater_input = "fixed_iec_heater"
+
+    [[semantic.conserved_processes]]
+    balance_kind = "source"
+    account_role = "control_dynamics"
+    id = "sensor_dynamics1"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["difference", "$tau"]
+            unit = "W/s"
+            op = "divide"
+
+            [semantic.conserved_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$actual", "$sensor"]
+            unit = "W"
+            op = "subtract"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "sensor1"
+
+        [semantic.conserved_processes.inputs]
+        sensor = "store:sensor1"
+        actual = "process:useful1"
+        tau = "parameter:tau_sensor1"
+    [[semantic.conserved_processes]]
+    balance_kind = "source"
+    account_role = "control_dynamics"
+    id = "actuator_dynamics1"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.unbounded]
+            shape = "scalar"
+            args = ["difference", "$tau"]
+            unit = "W/s"
+            op = "divide"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["lower", "$high"]
+            unit = "W/s"
+            op = "minimum"
+
+            [semantic.conserved_processes.expression.nodes.lower]
+            shape = "scalar"
+            args = ["unbounded", "$low"]
+            unit = "W/s"
+            op = "maximum"
+
+            [semantic.conserved_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$command", "$act"]
+            unit = "W"
+            op = "subtract"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "actuator1"
+
+        [semantic.conserved_processes.inputs]
+        act = "store:actuator1"
+        high = "parameter:slew1"
+        command = "process:command1"
+        tau = "parameter:tau_actuator1"
+        low = "parameter:negative_slew1"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "mechanical_work"
+    id = "useful_transfer1"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$p"]
+            unit = "W"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "reserve1"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "kinetic_energy"
+
+        [semantic.conserved_processes.inputs]
+        p = "process:drive_work1"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "conversion_dissipation"
+    id = "conversion_loss1"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$p", "$r"]
+            unit = "W"
+            op = "multiply"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "reserve1"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "loss"
+
+        [semantic.conserved_processes.inputs]
+        r = "parameter:loss_ratio1"
+        p = "process:useful1"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    account_role = "external_replenishment"
+    id = "recharge1"
+    boundary_id = "recharge_boundary1"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$p"]
+            unit = "W"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "reserve1"
+
+        [semantic.conserved_processes.inputs]
+        p = "parameter:charge1"
+    [[semantic.conserved_processes]]
+    balance_kind = "source"
+    account_role = "control_dynamics"
+    id = "sensor_dynamics2"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["difference", "$tau"]
+            unit = "W/s"
+            op = "divide"
+
+            [semantic.conserved_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$actual", "$sensor"]
+            unit = "W"
+            op = "subtract"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "sensor2"
+
+        [semantic.conserved_processes.inputs]
+        sensor = "store:sensor2"
+        actual = "process:useful2"
+        tau = "parameter:tau_sensor2"
+    [[semantic.conserved_processes]]
+    balance_kind = "source"
+    account_role = "control_dynamics"
+    id = "actuator_dynamics2"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.unbounded]
+            shape = "scalar"
+            args = ["difference", "$tau"]
+            unit = "W/s"
+            op = "divide"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["lower", "$high"]
+            unit = "W/s"
+            op = "minimum"
+
+            [semantic.conserved_processes.expression.nodes.lower]
+            shape = "scalar"
+            args = ["unbounded", "$low"]
+            unit = "W/s"
+            op = "maximum"
+
+            [semantic.conserved_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$command", "$act"]
+            unit = "W"
+            op = "subtract"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "actuator2"
+
+        [semantic.conserved_processes.inputs]
+        act = "store:actuator2"
+        high = "parameter:slew2"
+        command = "process:command2"
+        tau = "parameter:tau_actuator2"
+        low = "parameter:negative_slew2"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "mechanical_work"
+    id = "useful_transfer2"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$p"]
+            unit = "W"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "reserve2"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "kinetic_energy"
+
+        [semantic.conserved_processes.inputs]
+        p = "process:drive_work2"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "conversion_dissipation"
+    id = "conversion_loss2"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$p", "$r"]
+            unit = "W"
+            op = "multiply"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "reserve2"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "loss"
+
+        [semantic.conserved_processes.inputs]
+        r = "parameter:loss_ratio2"
+        p = "process:useful2"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    account_role = "external_replenishment"
+    id = "recharge2"
+    boundary_id = "recharge_boundary2"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$p"]
+            unit = "W"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "reserve2"
+
+        [semantic.conserved_processes.inputs]
+        p = "parameter:charge2"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "mechanical_momentum_exchange"
+    id = "drive_impulse1"
+
+        [semantic.conserved_processes.expression]
+        root = "f"
+
+            [semantic.conserved_processes.expression.nodes.f]
+            shape = "scalar"
+            args = ["$force"]
+            unit = "N"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "moving_momentum"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "support_momentum"
+
+        [semantic.conserved_processes.inputs]
+        force = "process:drive_force1"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "mechanical_momentum_exchange"
+    id = "drive_impulse2"
+
+        [semantic.conserved_processes.expression]
+        root = "f"
+
+            [semantic.conserved_processes.expression.nodes.f]
+            shape = "scalar"
+            args = ["$force"]
+            unit = "N"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "moving_momentum"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "support_momentum"
+
+        [semantic.conserved_processes.inputs]
+        force = "process:drive_force2"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "mechanical_momentum_exchange"
+    id = "friction_impulse"
+
+        [semantic.conserved_processes.expression]
+        root = "f"
+
+            [semantic.conserved_processes.expression.nodes.f]
+            shape = "scalar"
+            args = ["$force"]
+            unit = "N"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "moving_momentum"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "support_momentum"
+
+        [semantic.conserved_processes.inputs]
+        force = "parameter:friction"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "mechanical_dissipation"
+    id = "friction_heat"
+
+        [semantic.conserved_processes.expression]
+        root = "p"
+
+            [semantic.conserved_processes.expression.nodes.p]
+            shape = "scalar"
+            args = ["$power"]
+            unit = "W"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "kinetic_energy"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "loss"
+
+        [semantic.conserved_processes.inputs]
+        power = "process:friction_power"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    id = "thermal_export"
+    boundary_id = "heat_out"
+
+        [semantic.conserved_processes.expression]
+        root = "heat"
+
+            [semantic.conserved_processes.expression.nodes.heat]
+            shape = "scalar"
+            args = ["$power"]
+            unit = "W"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "loss"
+
+        [semantic.conserved_processes.inputs]
+        power = "parameter:export_power"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "internal_heat_transfer"
+    id = "wall_transfer_1"
+    required_closure_category = "cylindrical_wall_heat_transfer"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "wall_store_1"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "wall_store_2"
+
+        [semantic.conserved_processes.inputs]
+        inner_radius = "parameter:wall_1_inner_radius"
+        temperature_to = "temperature:wall_store_2"
+        outer_radius = "parameter:wall_1_outer_radius"
+        axial_length = "parameter:wall_1_axial_length"
+        diffusivity = "parameter:wall_1_diffusivity"
+        temperature_from = "temperature:wall_store_1"
+        conductivity = "parameter:wall_1_conductivity"
+        variation_time = "parameter:wall_1_variation_time"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "internal_heat_transfer"
+    id = "wall_transfer_2"
+    required_closure_category = "cylindrical_wall_heat_transfer"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "wall_store_2"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "wall_store_3"
+
+        [semantic.conserved_processes.inputs]
+        inner_radius = "parameter:wall_2_inner_radius"
+        temperature_to = "temperature:wall_store_3"
+        outer_radius = "parameter:wall_2_outer_radius"
+        axial_length = "parameter:wall_2_axial_length"
+        diffusivity = "parameter:wall_2_diffusivity"
+        temperature_from = "temperature:wall_store_2"
+        conductivity = "parameter:wall_2_conductivity"
+        variation_time = "parameter:wall_2_variation_time"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    account_role = "internal_heat_transfer"
+    id = "wall_transfer_3"
+    required_closure_category = "cylindrical_wall_heat_transfer"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "wall_store_3"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "wall_store_4"
+
+        [semantic.conserved_processes.inputs]
+        inner_radius = "parameter:wall_3_inner_radius"
+        temperature_to = "temperature:wall_store_4"
+        outer_radius = "parameter:wall_3_outer_radius"
+        axial_length = "parameter:wall_3_axial_length"
+        diffusivity = "parameter:wall_3_diffusivity"
+        temperature_from = "temperature:wall_store_3"
+        conductivity = "parameter:wall_3_conductivity"
+        variation_time = "parameter:wall_3_variation_time"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    account_role = "unclassified"
+    id = "iec_ion_upscatter_loss"
+    boundary_id = "upscattered_ion_escape"
+    required_closure_category = "iec_test_ion_upscatter"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "ion_thermal_energy"
+
+        [semantic.conserved_processes.inputs]
+        charge_number = "parameter:legacy_parameter_iec_ion_upscatter_loss_charge_number"
+        well_depth_eV = "parameter:legacy_parameter_iec_ion_upscatter_loss_well_depth_eV"
+        temperature_from = "temperature:ion_thermal_energy"
+        tau_ii_s = "parameter:legacy_parameter_iec_ion_upscatter_loss_tau_ii_s"
+        energy = "store:ion_thermal_energy"
+        particle_number = "parameter:legacy_parameter_iec_ion_upscatter_loss_particle_number"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    account_role = "unclassified"
+    id = "heater_input"
+    boundary_id = "external_heater"
+    required_closure_category = "external_heating"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "ion_thermal_energy"
+
+        [semantic.conserved_processes.inputs]
+        source_power_W = "store:ideal_heater_actuator"
+        temperature_from = "temperature:ion_thermal_energy"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    id = "iec_escape_particles"
+    boundary_id = "upscattered_ion_escape"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$source"]
+            unit = "1/s"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "iec_particle_inventory"
+
+        [semantic.conserved_processes.inputs]
+        source = "process:iec_ion_loss_rate"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    id = "iec_feed_particles"
+    boundary_id = "iec_makeup_material"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$source"]
+            unit = "1/s"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "iec_particle_inventory"
+
+        [semantic.conserved_processes.inputs]
+        source = "process:iec_ion_loss_rate"
+    [[semantic.conserved_processes]]
+    balance_kind = "external_boundary"
+    id = "iec_feed_thermal_energy"
+    boundary_id = "iec_makeup_material"
+
+        [semantic.conserved_processes.expression]
+        root = "power"
+
+            [semantic.conserved_processes.expression.nodes.power]
+            shape = "scalar"
+            args = ["$rate", "$energy"]
+            unit = "W"
+            op = "multiply"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "ion_thermal_energy"
+
+        [semantic.conserved_processes.inputs]
+        rate = "process:iec_ion_loss_rate"
+        energy = "parameter:iec_feed_energy_per_ion"
+    [[semantic.conserved_processes]]
+    balance_kind = "internal_exchange"
+    id = "iec_wall_transfer"
+
+        [semantic.conserved_processes.expression]
+        root = "power"
+
+            [semantic.conserved_processes.expression.nodes.power]
+            shape = "scalar"
+            args = ["$conductance", "difference"]
+            unit = "W"
+            op = "multiply"
+
+            [semantic.conserved_processes.expression.nodes.difference]
+            shape = "scalar"
+            args = ["$hot", "$cold"]
+            unit = "K"
+            op = "subtract"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = -1.0
+        store = "ion_thermal_energy"
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "wall_store_1"
+
+        [semantic.conserved_processes.inputs]
+        hot = "temperature:ion_thermal_energy"
+        cold = "temperature:wall_store_1"
+        conductance = "parameter:iec_wall_conductance"
+    [[semantic.conserved_processes]]
+    balance_kind = "source"
+    id = "ideal_sensor_dynamics"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$rate"]
+            unit = "K/s"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "ideal_temperature_sensor"
+
+        [semantic.conserved_processes.inputs]
+        rate = "process:ideal_sensor_rate"
+    [[semantic.conserved_processes]]
+    balance_kind = "source"
+    id = "ideal_actuator_dynamics"
+
+        [semantic.conserved_processes.expression]
+        root = "rate"
+
+            [semantic.conserved_processes.expression.nodes.rate]
+            shape = "scalar"
+            args = ["$rate"]
+            unit = "W/s"
+            op = "scale"
+
+        [[semantic.conserved_processes.contributions]]
+        unit = "1"
+        coefficient = 1.0
+        store = "ideal_heater_actuator"
+
+        [semantic.conserved_processes.inputs]
+        rate = "process:ideal_actuator_rate"
+
+    [[semantic.mechanism_subgraphs]]
+    computed_processes = ["iec_ion_loss_rate", "ideal_sensor_rate", "ideal_heater_command", "ideal_actuator_rate"]
+    stores = ["iec_particle_inventory", "ion_thermal_energy", "ideal_temperature_sensor", "ideal_heater_actuator"]
+    required_conditions = ["prescribed confining field"]
+    parameters = ["iec_feed_energy_per_ion", "iec_wall_conductance", "legacy_parameter_heater_input_source_power_W", "legacy_parameter_iec_ion_upscatter_loss_charge_number", "legacy_parameter_iec_ion_upscatter_loss_particle_number", "legacy_parameter_iec_ion_upscatter_loss_tau_ii_s", "legacy_parameter_iec_ion_upscatter_loss_well_depth_eV", "sensor_tau", "actuator_tau", "temperature_setpoint", "heater_baseline", "heater_gain", "heater_floor", "heater_ceiling"]
+    id = "confinement_and_material"
+    output_ports = []
+    conserved_processes = ["heater_input", "iec_escape_particles", "iec_feed_particles", "iec_feed_thermal_energy", "iec_ion_upscatter_loss", "iec_wall_transfer", "ideal_sensor_dynamics", "ideal_actuator_dynamics"]
+    boundaries = ["external_heater", "iec_makeup_material", "upscattered_ion_escape"]
+
+        [[semantic.mechanism_subgraphs.boundary_ports]]
+        process = "heater_input"
+        role = "power energy in"
+        boundary = "external_heater"
+        [[semantic.mechanism_subgraphs.boundary_ports]]
+        process = "iec_escape_particles"
+        role = "material particle_inventory out"
+        boundary = "upscattered_ion_escape"
+        [[semantic.mechanism_subgraphs.boundary_ports]]
+        process = "iec_feed_particles"
+        role = "material particle_inventory in"
+        boundary = "iec_makeup_material"
+        [[semantic.mechanism_subgraphs.boundary_ports]]
+        process = "iec_feed_thermal_energy"
+        role = "material energy in"
+        boundary = "iec_makeup_material"
+        [[semantic.mechanism_subgraphs.boundary_ports]]
+        process = "iec_ion_upscatter_loss"
+        role = "material energy out"
+        boundary = "upscattered_ion_escape"
+
+        [[semantic.mechanism_subgraphs.effect_ports]]
+        process = "iec_wall_transfer"
+        role = "thermal exchange entering wall"
+        store = "wall_store_1"
+
+        [[semantic.mechanism_subgraphs.input_ports]]
+        role = "wall temperature"
+        port = "cold"
+        process = "iec_wall_transfer"
+
+    [[semantic.boundaries]]
+    sign = 1.0
+    side = "system_boundary_exchange"
+    id = "recharge_boundary1"
+    exchange_type = "power"
+    external_medium = "declared external supply"
+    category = "external_input"
+    [[semantic.boundaries]]
+    sign = 1.0
+    side = "system_boundary_exchange"
+    id = "recharge_boundary2"
+    exchange_type = "power"
+    external_medium = "declared external supply"
+    category = "external_input"
+    [[semantic.boundaries]]
+    sign = 1.0
+    side = "system_boundary_exchange"
+    id = "heat_out"
+    exchange_type = "power"
+    external_medium = "ideal thermal sink"
+    category = "heat_output"
+    [[semantic.boundaries]]
+    sign = -1.0
+    side = "system_boundary_exchange"
+    id = "external_heater"
+    exchange_type = "power"
+    external_medium = "declared electrical/ion heating input"
+    category = "electric_input"
+    [[semantic.boundaries]]
+    sign = 1.0
+    side = "system_boundary_exchange"
+    id = "upscattered_ion_escape"
+    exchange_type = "material"
+    external_medium = "kinetic energy of ions at the outlet after climbing the fixed electrostatic well"
+    category = "ion_thermal_energy_output"
+    [[semantic.boundaries]]
+    sign = -1.0
+    side = "system_boundary_exchange"
+    id = "iec_makeup_material"
+    exchange_type = "material"
+    external_medium = "declared ideal particle makeup"
+    category = "material"
+
+    [[semantic.closures]]
+    uncertainty = "input is prescribed; ionization and driver efficiency are outside this model"
+    temperature_min_K = 2.0e6
+    priority = 1
+    formula = "boundary_power"
+    id = "fixed_iec_heater"
+    fidelity = "0D imposed external heating power"
+    category = "external_heating"
+    temperature_max_K = 4.0e7
+    input_order = ["temperature_from", "source_power_W"]
+    source = "Pre-registered model input; no device-performance inference."
+
+        [semantic.closures.input_types.source_power_W]
+        shape = "scalar"
+        unit = "W"
+
+        [semantic.closures.input_types.temperature_from]
+        shape = "scalar"
+        unit = "K"
+
+        [semantic.closures.output_type]
+        shape = "scalar"
+        unit = "W"
+
+        [semantic.closures.parameters]
+        source_power_W = 1000.0
+    [[semantic.closures]]
+    uncertainty = "unknown; Rider notes most ion energy remains behind as ions climb out, so the remaining kinetic energy uses a reduced exponential excess-energy distribution with mean kB Ti; actual escape spectrum and field-energy transfer are unresolved; no self-consistent Poisson solve, multiple species, depletion, reactivity or device-level power balance; tau_ii=1 microsecond is a fixed illustrative input"
+    temperature_min_K = 2.0e6
+    priority = 1
+    formula = "iec_upscatter_loss"
+    id = "rider_single_species_test_ion"
+    fidelity = "0D single-species test-ion self-collision upscattering; fixed N, potential and tau_ii; energy outflow uses mean residual kinetic energy kB Ti after climbing the well"
+    category = "iec_test_ion_upscatter"
+    temperature_max_K = 4.0e7
+    input_order = ["energy", "temperature_from", "well_depth_eV", "charge_number", "tau_ii_s", "particle_number"]
+    source = "T.H. Rider, A general critique of inertial-electrostatic confinement fusion systems, Physics of Plasmas 2 (1995), Eq. 13 gives the threshold Z e Phi_well and Eq. 14 gives the single-species test-ion loss time relative to tau_i1-i1. Rider states that escaping ions leave most of their energy behind while climbing out (Sec. II.D). This reduced model therefore assumes an exponential excess-energy distribution with mean kB Ti after the ion pays the well energy; Eq. 14 does not specify that distribution; absolute tau_ii=1 microsecond is an illustrative input, not inferred from Rider."
+
+        [semantic.closures.input_types.charge_number]
+        shape = "scalar"
+        unit = "1"
+
+        [semantic.closures.input_types.well_depth_eV]
+        shape = "scalar"
+        unit = "eV"
+
+        [semantic.closures.input_types.temperature_from]
+        shape = "scalar"
+        unit = "K"
+
+        [semantic.closures.input_types.tau_ii_s]
+        shape = "scalar"
+        unit = "s"
+
+        [semantic.closures.input_types.energy]
+        shape = "scalar"
+        unit = "J"
+
+        [semantic.closures.input_types.particle_number]
+        shape = "scalar"
+        unit = "1"
+
+        [semantic.closures.output_type]
+        shape = "scalar"
+        unit = "W"
+
+        [semantic.closures.parameters]
+        charge_number = 1.0
+        well_depth_eV = 1723.466652429
+        tau_ii_s = 1.0e-6
+        particle_number = 1.0e14
+
+    [[semantic.regions]]
+    id = "system"
+    owner = "system"
+    geometry_kind = "lumped"
+    [[semantic.regions]]
+    id = "iec_core"
+    owner = "declared_0d_system"
+    geometry_kind = "lumped_spherical_core"
+
+        [semantic.regions.properties]
+        ion_population = 1.0e14
+        density_and_Coulomb_log = "held inside declared tau_ii input"
+
+[candidate]
+format_version = 1
+name = "ideal mechanical resource network with explicit net and failure criteria"
+id = "a_controlled_electrostatic_donor"

@@ -1,0 +1,1438 @@
+[candidate]
+id = "buffered_enclosure_radiant_interface"
+name = "Ideal radiation exchange interface"
+format_version = 1
+parent_id = "capability_c_coupled_discrete_delivery"
+edit_description = "Insert a separate thermal buffer upstream of the existing converter"
+
+[semantic]
+version = 1
+model_id = "buffered_enclosure_radiant_interface"
+mechanism_conditions = [ "uniform_temperature_enclosure", "gray_surface", "nonparticipating_medium",]
+[[semantic.boundaries]]
+id = "feed"
+exchange_type = "material"
+external_medium = "ideal prescribed particle feed"
+category = "external_input"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[[semantic.boundaries]]
+id = "converted_electric"
+exchange_type = "power"
+external_medium = "ideal electrical bus"
+category = "external_output"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[[semantic.boundaries]]
+id = "converter_waste_heat"
+exchange_type = "power"
+external_medium = "ideal environment"
+category = "heat_output"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[[semantic.regions]]
+id = "region"
+geometry_kind = "lumped"
+owner = "ideal"
+
+[[semantic.stores]]
+id = "reserve"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 100.0
+reference_scale = 100.0
+region_id = "region"
+ownership = "resource"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "inventory"
+account_class = "mechanical_inventory"
+
+[[semantic.stores]]
+id = "momentum"
+quantity = "momentum"
+unit = "kg m/s"
+shape = "scalar"
+initial_value = 2.0
+reference_scale = 2.0
+region_id = "region"
+ownership = "bulk momentum"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "unknown"
+initial_rate_guess = 1.1
+
+[[semantic.stores]]
+id = "support_momentum"
+quantity = "momentum"
+unit = "kg m/s"
+shape = "scalar"
+initial_value = 0.0
+reference_scale = 2.0
+region_id = "region"
+ownership = "fixed magnetic field source support"
+thermal = false
+physical_domain = "signed"
+initial_role = "independent"
+energy_role = "unknown"
+
+[[semantic.stores]]
+id = "kinetic"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 1.0
+reference_scale = 4.0
+region_id = "region"
+ownership = "one mass kinetic energy"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "guess"
+state_role = "algebraic"
+energy_role = "derived_inventory"
+account_class = "mechanical_inventory"
+
+[[semantic.stores]]
+id = "particles"
+quantity = "species"
+unit = "1"
+shape = "scalar"
+initial_value = 2.0
+initial_rate_guess = 0.2
+reference_scale = 2.0
+region_id = "region"
+ownership = "particle inventory"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "unknown"
+
+[[semantic.stores]]
+id = "thermal"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 1.0
+reference_scale = 2.0
+region_id = "region"
+ownership = "thermal energy"
+thermal = true
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "inventory"
+heat_capacity = 0.0025
+temperature_domain_K = [ 200.0, 800.0,]
+
+[[semantic.stores]]
+id = "coil_current"
+quantity = "current"
+unit = "A"
+shape = "scalar"
+initial_value = 0.5
+reference_scale = 1.0
+region_id = "region"
+ownership = "coil current"
+thermal = false
+physical_domain = "signed"
+initial_role = "independent"
+initial_rate_guess = 0.5
+energy_role = "unknown"
+
+[[semantic.stores]]
+id = "field_flux"
+quantity = "magnetic_flux_linkage"
+unit = "Wb"
+shape = "scalar"
+initial_value = 0.5
+reference_scale = 1.0
+region_id = "region"
+ownership = "relaxing field flux"
+thermal = false
+physical_domain = "signed"
+initial_role = "independent"
+initial_rate_guess = -0.3
+energy_role = "unknown"
+
+[[semantic.stores]]
+id = "coil_energy"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 0.125
+reference_scale = 1.0
+region_id = "region"
+ownership = "coil magnetic energy"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "guess"
+state_role = "algebraic"
+energy_role = "derived_inventory"
+account_class = "magnetic_inventory"
+
+[[semantic.stores]]
+id = "field_energy"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 0.125
+reference_scale = 1.0
+region_id = "region"
+ownership = "relaxing magnetic field energy"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "guess"
+state_role = "algebraic"
+energy_role = "derived_inventory"
+account_class = "magnetic_inventory"
+
+[[semantic.stores]]
+id = "converter_buffer"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 0.75
+reference_scale = 2.0
+region_id = "region"
+ownership = "converter thermal buffer"
+thermal = true
+physical_domain = "nonnegative"
+initial_role = "independent"
+energy_role = "inventory"
+heat_capacity = 0.0025
+temperature_domain_K = [ 200.0, 800.0,]
+
+[[semantic.stores]]
+id = "converter_sensor_slow"
+quantity = "signal"
+unit = "J"
+shape = "scalar"
+initial_value = 0.75
+reference_scale = 1.0
+region_id = "region"
+ownership = "converter sensor electronics"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "unknown"
+account_class = "sensor_state"
+layer = "G3"
+
+[[semantic.stores]]
+id = "converter_sensor_medium"
+quantity = "signal"
+unit = "J"
+shape = "scalar"
+initial_value = 0.75
+reference_scale = 1.0
+region_id = "region"
+ownership = "converter sensor electronics"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "unknown"
+account_class = "sensor_state"
+layer = "G3"
+
+[[semantic.stores]]
+id = "converter_sensor_fast"
+quantity = "signal"
+unit = "J"
+shape = "scalar"
+initial_value = 0.75
+reference_scale = 1.0
+region_id = "region"
+ownership = "converter sensor electronics"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "unknown"
+account_class = "sensor_state"
+layer = "G3"
+
+[[semantic.parameters]]
+id = "mass"
+unit = "kg"
+shape = "scalar"
+value = 1.0
+
+[[semantic.parameters]]
+id = "half"
+unit = "1"
+shape = "scalar"
+value = 0.5
+
+[[semantic.parameters]]
+id = "actual_step"
+unit = "s"
+shape = "scalar"
+value = 0.25
+
+[[semantic.parameters]]
+id = "particle_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.2
+
+[[semantic.parameters]]
+id = "feed_velocity"
+unit = "m/s"
+shape = "scalar"
+value = 0.5
+
+[[semantic.parameters]]
+id = "source_voltage"
+unit = "V"
+shape = "scalar"
+value = 1.0
+
+[[semantic.parameters]]
+id = "coil_resistance"
+unit = "Ohm"
+shape = "scalar"
+value = 0.2
+
+[[semantic.parameters]]
+id = "coil_inductance"
+unit = "H"
+shape = "scalar"
+value = 1.0
+
+[[semantic.parameters]]
+id = "field_inductance"
+unit = "H"
+shape = "scalar"
+value = 1.0
+
+[[semantic.parameters]]
+id = "field_resistance"
+unit = "Ohm"
+shape = "scalar"
+value = 0.3
+
+[[semantic.parameters]]
+id = "force_per_voltage"
+unit = "N/V"
+shape = "scalar"
+value = 0.2
+
+[[semantic.parameters]]
+id = "cooling_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.1
+
+[[semantic.parameters]]
+id = "conversion_fraction"
+unit = "1"
+shape = "scalar"
+value = 0.3
+
+[[semantic.parameters]]
+id = "unity"
+unit = "1"
+shape = "scalar"
+value = 1.0
+
+[[semantic.parameters]]
+id = "thermal_link"
+unit = "W/K"
+shape = "scalar"
+value = 0.001
+
+[[semantic.parameters]]
+id = "converter_feedback_gain"
+unit = "1/J"
+shape = "scalar"
+value = 0.12
+
+[[semantic.parameters]]
+id = "converter_feedback_reference"
+unit = "J"
+shape = "scalar"
+value = 0.75
+
+[[semantic.parameters]]
+id = "converter_sensor_slow_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.2
+
+[[semantic.parameters]]
+id = "converter_sensor_medium_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.6
+
+[[semantic.parameters]]
+id = "converter_sensor_fast_rate"
+unit = "1/s"
+shape = "scalar"
+value = 1.5
+
+[[semantic.parameters]]
+id = "exchange_surface_area"
+unit = "m^2"
+shape = "scalar"
+value = 0.00035
+
+[[semantic.parameters]]
+id = "surface_emissivity"
+unit = "1"
+shape = "scalar"
+value = 0.8
+
+[[semantic.conserved_processes]]
+id = "force_momentum"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "momentum"
+coefficient = 1.0
+unit = "1"
+
+
+[[semantic.conserved_processes.contributions]]
+store = "support_momentum"
+coefficient = -1.0
+unit = "1"
+
+[semantic.conserved_processes.inputs]
+f = "process:lorentz_force"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "scale"
+args = [ "$f",]
+unit = "N"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "feed_momentum"
+balance_kind = "external_boundary"
+boundary_id = "feed"
+[[semantic.conserved_processes.contributions]]
+store = "momentum"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+f = "process:feed_momentum_force"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "scale"
+args = [ "$f",]
+unit = "N"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "particle_feed"
+balance_kind = "external_boundary"
+boundary_id = "feed"
+[[semantic.conserved_processes.contributions]]
+store = "particles"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+rate = "parameter:particle_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "scale"
+args = [ "$rate",]
+unit = "1/s"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "ideal_mechanical_transfer"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "field_energy"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "kinetic"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+v = "process:interval_velocity"
+f = "process:lorentz_force"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$v", "$f",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "material_kinetic_transfer"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "thermal"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "kinetic"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+v = "process:interval_velocity"
+f = "process:feed_momentum_force"
+k = "process:number_energy_gradient"
+rate = "parameter:particle_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.forcework]
+op = "multiply"
+args = [ "$v", "$f",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.numberwork]
+op = "multiply"
+args = [ "$k", "$rate",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "subtract"
+args = [ "forcework", "numberwork",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "feed_kinetic_energy"
+balance_kind = "external_boundary"
+boundary_id = "feed"
+[[semantic.conserved_processes.contributions]]
+store = "thermal"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+m = "parameter:mass"
+u = "parameter:feed_velocity"
+rate = "parameter:particle_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.u2]
+op = "multiply"
+args = [ "$u", "$u",]
+unit = "m^2/s^2"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.massrate]
+op = "multiply"
+args = [ "$m", "$rate",]
+unit = "kg/s"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.twice]
+op = "multiply"
+args = [ "massrate", "u2",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "scale"
+args = [ "twice",]
+unit = "W"
+shape = "scalar"
+factor = 0.5
+[[semantic.conserved_processes]]
+id = "flux_dynamics"
+balance_kind = "source"
+[[semantic.conserved_processes.contributions]]
+store = "field_flux"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+v = "process:field_flux_rhs"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "scale"
+args = [ "$v",]
+unit = "V"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "coil_dynamics"
+balance_kind = "source"
+[[semantic.conserved_processes.contributions]]
+store = "coil_current"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+v = "parameter:source_voltage"
+r = "parameter:coil_resistance"
+i = "process:interval_coil_current"
+fdot = "rate:field_flux"
+l = "parameter:coil_inductance"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.drop]
+op = "multiply"
+args = [ "$r", "$i",]
+unit = "V"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.withflux]
+op = "add"
+args = [ "$v", "$fdot",]
+unit = "V"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.net]
+op = "subtract"
+args = [ "withflux", "drop",]
+unit = "V"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "divide"
+args = [ "net", "$l",]
+unit = "A/s"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "driver_transfer"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "reserve"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "coil_energy"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+v = "parameter:source_voltage"
+i = "process:interval_coil_current"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$v", "$i",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "mutual_transfer"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "coil_energy"
+coefficient = 1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "field_energy"
+coefficient = -1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+i = "process:interval_coil_current"
+fdot = "rate:field_flux"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$i", "$fdot",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "coil_ohmic_heat"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "coil_energy"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "thermal"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+i = "process:interval_coil_current"
+r = "parameter:coil_resistance"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.square]
+op = "multiply"
+args = [ "$i", "$i",]
+unit = "A^2"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "square", "$r",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "field_ohmic_heat"
+balance_kind = "internal_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "field_energy"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "thermal"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+g = "process:field_current"
+r = "parameter:field_resistance"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.square]
+op = "multiply"
+args = [ "$g", "$g",]
+unit = "A^2"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "square", "$r",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "converted_electric_output"
+balance_kind = "external_boundary"
+boundary_id = "converted_electric"
+[[semantic.conserved_processes.contributions]]
+store = "converter_buffer"
+coefficient = -1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+power = "process:coolant_power"
+eta = "process:conversion_command"
+one = "parameter:unity"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$power", "$eta",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "converter_waste_output"
+balance_kind = "external_boundary"
+boundary_id = "converter_waste_heat"
+[[semantic.conserved_processes.contributions]]
+store = "converter_buffer"
+coefficient = -1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+power = "process:coolant_power"
+eta = "process:conversion_command"
+one = "parameter:unity"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.fraction]
+op = "subtract"
+args = [ "$one", "$eta",]
+unit = "1"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$power", "fraction",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "buffer_charging"
+balance_kind = "internal_exchange"
+required_closure_category = "gray_surface_radiation_to_uniform_enclosure"
+output_unit = "W"
+output_name = "net rate of heat transfer by radiation"
+output_orientation = "net_gain_of_body"
+[[semantic.conserved_processes.contributions]]
+store = "thermal"
+coefficient = 1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "converter_buffer"
+coefficient = -1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+body_temperature = "temperature:thermal"
+surroundings_temperature = "temperature:converter_buffer"
+surface_area = "parameter:exchange_surface_area"
+emissivity = "parameter:surface_emissivity"
+[semantic.conserved_processes.model_error]
+status = "bounded"
+effect = "relative_output"
+unit = "1"
+shape = "scalar"
+input_dependence = "constant"
+factor = "gray_surface_emissivity_scenario"
+lower = -0.2
+upper = 0.2
+basis = "Two explicitly assumed gray-surface alternatives, e=0.64 and e=0.96, around 0.80 for the same enclosure. Gray exitance and absorptance are proportional to emissivity."
+unquantified = "Physical coating, angular and spectral property variations, enclosure geometry and temperature gradients are unknown."
+[[semantic.conserved_processes.model_error.domain]]
+input = "emissivity"
+comparison = ">="
+value = 0.0
+unit = "1"
+
+[[semantic.conserved_processes.model_error.domain]]
+input = "emissivity"
+comparison = "<="
+value = 0.8333333333333334
+unit = "1"
+
+[[semantic.conserved_processes]]
+id = "converter_sensor_slow_tracking"
+balance_kind = "source"
+[[semantic.conserved_processes.contributions]]
+store = "converter_sensor_slow"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+actual = "store:converter_buffer"
+observed = "store:converter_sensor_slow"
+rate = "parameter:converter_sensor_slow_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.mismatch]
+op = "subtract"
+args = [ "$actual", "$observed",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "mismatch", "$rate",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "converter_sensor_medium_tracking"
+balance_kind = "source"
+[[semantic.conserved_processes.contributions]]
+store = "converter_sensor_medium"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+actual = "store:converter_buffer"
+observed = "store:converter_sensor_medium"
+rate = "parameter:converter_sensor_medium_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.mismatch]
+op = "subtract"
+args = [ "$actual", "$observed",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "mismatch", "$rate",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "converter_sensor_fast_tracking"
+balance_kind = "source"
+[[semantic.conserved_processes.contributions]]
+store = "converter_sensor_fast"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+actual = "store:converter_buffer"
+observed = "store:converter_sensor_fast"
+rate = "parameter:converter_sensor_fast_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.mismatch]
+op = "subtract"
+args = [ "$actual", "$observed",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "mismatch", "$rate",]
+unit = "W"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "kinetic_formula"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+m = "parameter:mass"
+p = "store:momentum"
+n = "store:particles"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.psq]
+op = "multiply"
+args = [ "$p", "$p",]
+unit = "kg^2 m^2/s^2"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.nm]
+op = "multiply"
+args = [ "$n", "$m",]
+unit = "kg"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.ratio]
+op = "divide"
+args = [ "psq", "nm",]
+unit = "J"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "scale"
+args = [ "ratio",]
+unit = "J"
+shape = "scalar"
+factor = 0.5
+[[semantic.computed_processes]]
+id = "interval_velocity"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+p = "store:momentum"
+n = "store:particles"
+pdot = "rate:momentum"
+ndot = "rate:particles"
+m = "parameter:mass"
+step = "parameter:actual_step"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.dp]
+op = "multiply"
+args = [ "$pdot", "$step",]
+unit = "kg m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.dn]
+op = "multiply"
+args = [ "$ndot", "$step",]
+unit = "1"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldp]
+op = "subtract"
+args = [ "$p", "dp",]
+unit = "kg m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldn]
+op = "subtract"
+args = [ "$n", "dn",]
+unit = "1"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldmass]
+op = "multiply"
+args = [ "$m", "oldn",]
+unit = "kg"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.newmass]
+op = "multiply"
+args = [ "$m", "$n",]
+unit = "kg"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldv]
+op = "divide"
+args = [ "oldp", "oldmass",]
+unit = "m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.newv]
+op = "divide"
+args = [ "$p", "newmass",]
+unit = "m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.vsum]
+op = "add"
+args = [ "oldv", "newv",]
+unit = "m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "scale"
+args = [ "vsum",]
+unit = "m/s"
+shape = "scalar"
+factor = 0.5
+[[semantic.computed_processes]]
+id = "number_energy_gradient"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+p = "store:momentum"
+n = "store:particles"
+pdot = "rate:momentum"
+ndot = "rate:particles"
+m = "parameter:mass"
+step = "parameter:actual_step"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.dp]
+op = "multiply"
+args = [ "$pdot", "$step",]
+unit = "kg m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.dn]
+op = "multiply"
+args = [ "$ndot", "$step",]
+unit = "1"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldp]
+op = "subtract"
+args = [ "$p", "dp",]
+unit = "kg m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldn]
+op = "subtract"
+args = [ "$n", "dn",]
+unit = "1"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldmass]
+op = "multiply"
+args = [ "$m", "oldn",]
+unit = "kg"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.newmass]
+op = "multiply"
+args = [ "$m", "$n",]
+unit = "kg"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.oldv]
+op = "divide"
+args = [ "oldp", "oldmass",]
+unit = "m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.newv]
+op = "divide"
+args = [ "$p", "newmass",]
+unit = "m/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.vproduct]
+op = "multiply"
+args = [ "oldv", "newv",]
+unit = "m^2/s^2"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.twice]
+op = "multiply"
+args = [ "$m", "vproduct",]
+unit = "J"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "scale"
+args = [ "twice",]
+unit = "J"
+shape = "scalar"
+factor = 0.5
+[[semantic.computed_processes]]
+id = "feed_momentum_force"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+rate = "parameter:particle_rate"
+m = "parameter:mass"
+u = "parameter:feed_velocity"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.massrate]
+op = "multiply"
+args = [ "$m", "$rate",]
+unit = "kg/s"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "multiply"
+args = [ "massrate", "$u",]
+unit = "N"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "interval_coil_current"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+x = "store:coil_current"
+rate = "rate:coil_current"
+step = "parameter:actual_step"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.increment]
+op = "multiply"
+args = [ "$rate", "$step",]
+unit = "A"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.half]
+op = "scale"
+args = [ "increment",]
+unit = "A"
+shape = "scalar"
+factor = 0.5
+[semantic.computed_processes.expression.nodes.root]
+op = "subtract"
+args = [ "$x", "half",]
+unit = "A"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "interval_field_flux"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+x = "store:field_flux"
+rate = "rate:field_flux"
+step = "parameter:actual_step"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.increment]
+op = "multiply"
+args = [ "$rate", "$step",]
+unit = "Wb"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.half]
+op = "scale"
+args = [ "increment",]
+unit = "Wb"
+shape = "scalar"
+factor = 0.5
+[semantic.computed_processes.expression.nodes.root]
+op = "subtract"
+args = [ "$x", "half",]
+unit = "Wb"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "field_current"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+i = "process:interval_coil_current"
+flux = "process:interval_field_flux"
+lf = "parameter:field_inductance"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.secondary]
+op = "divide"
+args = [ "$flux", "$lf",]
+unit = "A"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "add"
+args = [ "$i", "secondary",]
+unit = "A"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "lorentz_force"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+g = "process:field_current"
+r = "parameter:field_resistance"
+k = "parameter:force_per_voltage"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.voltage]
+op = "multiply"
+args = [ "$g", "$r",]
+unit = "V"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "multiply"
+args = [ "voltage", "$k",]
+unit = "N"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "field_flux_rhs"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+g = "process:field_current"
+v = "process:interval_velocity"
+r = "parameter:field_resistance"
+k = "parameter:force_per_voltage"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.motional_current]
+op = "multiply"
+args = [ "$k", "$v",]
+unit = "A"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.total]
+op = "add"
+args = [ "$g", "motional_current",]
+unit = "A"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.drop]
+op = "multiply"
+args = [ "total", "$r",]
+unit = "V"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "negate"
+args = [ "drop",]
+unit = "V"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "coil_energy_formula"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+i = "store:coil_current"
+l = "parameter:coil_inductance"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.square]
+op = "multiply"
+args = [ "$i", "$i",]
+unit = "A^2"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.twice]
+op = "multiply"
+args = [ "$l", "square",]
+unit = "J"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "scale"
+args = [ "twice",]
+unit = "J"
+shape = "scalar"
+factor = 0.5
+[[semantic.computed_processes]]
+id = "field_energy_formula"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+flux = "store:field_flux"
+l = "parameter:field_inductance"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.square]
+op = "multiply"
+args = [ "$flux", "$flux",]
+unit = "Wb^2"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.twice]
+op = "divide"
+args = [ "square", "$l",]
+unit = "J"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "scale"
+args = [ "twice",]
+unit = "J"
+shape = "scalar"
+factor = 0.5
+[[semantic.computed_processes]]
+id = "coolant_power"
+layer = "G2"
+
+[semantic.computed_processes.inputs]
+energy = "store:converter_buffer"
+rate = "parameter:cooling_rate"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$energy", "$rate",]
+unit = "W"
+shape = "scalar"
+[[semantic.computed_processes]]
+id = "conversion_command"
+layer = "G3"
+
+[semantic.computed_processes.inputs]
+sensor = "store:converter_sensor_slow"
+baseline = "parameter:conversion_fraction"
+reference = "parameter:converter_feedback_reference"
+gain = "parameter:converter_feedback_gain"
+[semantic.computed_processes.expression]
+root = "root"
+[semantic.computed_processes.expression.nodes.delta]
+op = "subtract"
+args = [ "$sensor", "$reference",]
+unit = "J"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.correction]
+op = "multiply"
+args = [ "delta", "$gain",]
+unit = "1"
+shape = "scalar"
+[semantic.computed_processes.expression.nodes.root]
+op = "add"
+args = [ "$baseline", "correction",]
+unit = "1"
+shape = "scalar"
+[[semantic.derived_relations]]
+id = "kinetic_relation"
+state = "kinetic"
+source = "process:kinetic_formula"
+residual_scale = 4.0
+
+[[semantic.derived_relations]]
+id = "coil_energy_relation"
+state = "coil_energy"
+source = "process:coil_energy_formula"
+residual_scale = 1.0
+
+[[semantic.derived_relations]]
+id = "field_energy_relation"
+state = "field_energy"
+source = "process:field_energy_formula"
+residual_scale = 1.0
+
+[[semantic.constraints]]
+id = "coil_current_limit"
+name = "coil_current_limit"
+process_id = "coil_current"
+diagnostic = "value"
+unit = "A"
+comparison = "<="
+threshold = 2.0
+required = true
+threshold_basis = "explicit ideal demonstration threshold; not a hardware current limit"
+
+[[semantic.constraints]]
+id = "reserve_floor"
+name = "reserve_floor"
+process_id = "reserve"
+diagnostic = "value"
+unit = "J"
+comparison = ">="
+threshold = 10.0
+required = true
+threshold_basis = "explicit finite-reserve scenario threshold; not a hardware certification"
+
+[[semantic.constraints]]
+id = "buffer_energy_limit"
+name = "Converter buffer energy"
+process_id = "converter_buffer"
+diagnostic = "value"
+comparison = "<="
+unit = "J"
+threshold = 1.8
+required = true
+aggregation = "maximum"
+threshold_basis = "Declared ideal converter buffer capacity at the operating limit."
+
+[[semantic.mechanism_subgraphs]]
+id = "gray_enclosure_path"
+parameters = [ "exchange_surface_area", "surface_emissivity",]
+conserved_processes = [ "buffer_charging",]
+required_conditions = [ "uniform_temperature_enclosure", "gray_surface", "nonparticipating_medium",]
+[[semantic.mechanism_subgraphs.input_ports]]
+process = "buffer_charging"
+port = "body_temperature"
+role = "body_temperature"
+
+[[semantic.mechanism_subgraphs.input_ports]]
+process = "buffer_charging"
+port = "surroundings_temperature"
+role = "surroundings_temperature"
+
+[[semantic.mechanism_subgraphs.effect_ports]]
+process = "buffer_charging"
+store = "thermal"
+role = "warm inventory"
+
+[[semantic.mechanism_subgraphs.effect_ports]]
+process = "buffer_charging"
+store = "converter_buffer"
+role = "receiver inventory"
+
+
+[semantic.physical_task]
+scope = "ideal reciprocal coupled field and material system with a thermal buffer before conversion"
+energy_boundary = "finite electrical reserve, two magnetic energies, bulk kinetic and thermal inventories with material feed"
+missing_physics = [ "ideal lumped reciprocal field and fixed electrical parameters", "no spatial Green kernel or device claim", "ideal thermal release and fixed conversion fraction; no cycle or hardware validation", "ideal linear buffer charge and discharge using the existing 0.1 1/s rate", "Ideal isothermal enclosure and diffuse gray emitter in a nonparticipating medium, no measured coating or geometry calibration.",]
+material_inventories = [ "particles",]
+required_material_contributions = [ "particle_feed:particles",]
+required_material_contributions_basis = "actual declared particle feed"
+required_engineering_constraints = [ "coil_current_limit", "reserve_floor", "buffer_energy_limit",]
+required_objectives = [ "inventory_adjusted_nonnegative",]
+reference_documents = [ "https://raw.githubusercontent.com/openstax/osbooks-university-physics-bundle/2300d5b8ca2571dacc6ec25ebef56ba8d49000a2/modules/m58389/index.cnxml",]
+[[semantic.physical_task.objectives]]
+id = "inventory_adjusted_nonnegative"
+metric = "inventory_adjusted_useful_net"
+unit = "J"
+comparison = ">="
+threshold = 0.0
+required = true
+threshold_basis = "explicit finite-window inventory-adjusted target; not a reset cost or cycle claim"
+
+[semantic.physical_task.boundary_categories]
+feed = "material"
+converted_electric = "electric"
+converter_waste_heat = "heat"
+
+[semantic.physical_task.absent_boundary_categories]
+mechanical = "field work and momentum are inside the declared ideal subsystem"
+
+[semantic.physical_task.boundary_uses]
+feed = "input"
+converted_electric = "useful_output"
+converter_waste_heat = "loss"
+
+[semantic.physical_task.stability_evaluation]
+equilibrium = false
+window = true
+
+[semantic.physical_task.system_energy_contract]
+complete_boundary = true
+scope = "finite electrical reserve, two magnetic energies, kinetic and thermal inventories and explicit material feed, explicit converter thermal buffer"
+release_processes = []
+required_contributions = [ "ideal_mechanical_transfer:field_energy", "ideal_mechanical_transfer:kinetic", "material_kinetic_transfer:thermal", "material_kinetic_transfer:kinetic", "feed_kinetic_energy:thermal", "driver_transfer:reserve", "driver_transfer:coil_energy", "mutual_transfer:coil_energy", "mutual_transfer:field_energy", "coil_ohmic_heat:coil_energy", "coil_ohmic_heat:thermal", "field_ohmic_heat:field_energy", "field_ohmic_heat:thermal", "converted_electric_output:converter_buffer", "converter_waste_output:converter_buffer", "buffer_charging:thermal", "buffer_charging:converter_buffer",]
+required_contributions_basis = "all actual ends of the declared ideal electrical, magnetic, mechanical and material transfers"
+energy_component_claims_basis = "one mass kinetic energy and one distinct stored resource"
+[[semantic.physical_task.system_energy_contract.gains]]
+id = "electric_per_feed_energy"
+meaning = "finite-window electric boundary output divided by material feed energy; excludes depletion of finite driver reserve and is not device gain or a cycle metric"
+numerator_boundaries = [ "converted_electric",]
+denominator_boundaries = [ "feed",]
+
+[semantic.physical_task.numerical_step_inputs]
+interval_velocity = "step"
+number_energy_gradient = "step"
+interval_coil_current = "step"
+interval_field_flux = "step"
+
+[semantic.physical_task.system_energy_contract.inventory_owners]
+reserve = "finite reserve"
+kinetic = "bulk kinetic energy"
+thermal = "thermal inventory"
+coil_energy = "coil magnetic energy"
+field_energy = "relaxing magnetic field energy"
+converter_buffer = "converter thermal buffer"
+
+[semantic.physical_task.system_energy_contract.inventory_groups]
+reserve = "reserve"
+kinetic = "bulk"
+thermal = "thermal"
+coil_energy = "coil magnetic inventory"
+field_energy = "relaxing field inventory"
+converter_buffer = "converter thermal buffer"
+
+[semantic.physical_task.system_energy_contract.energy_component_claims]
+reserve = [ "reserve_energy",]
+kinetic = [ "bulk_kinetic",]
+thermal = [ "thermal_energy",]
+coil_energy = [ "coil_self_energy",]
+field_energy = [ "relaxing_field_energy",]
+converter_buffer = [ "converter_buffer_energy",]
+
+[semantic.physical_task.system_energy_contract.derived_energy_inventories.kinetic]
+basis = "one half mass times actual speed squared, explicitly owned by moving mass"
+
+[semantic.physical_task.system_energy_contract.derived_energy_inventories.coil_energy]
+basis = "one half inductance times actual current squared"
+
+[semantic.physical_task.system_energy_contract.derived_energy_inventories.field_energy]
+basis = "one half actual flux squared divided by field inductance"

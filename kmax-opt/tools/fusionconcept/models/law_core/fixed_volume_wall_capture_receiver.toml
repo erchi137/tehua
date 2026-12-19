@@ -1,0 +1,134 @@
+# Source: capability_c_dt_wall_exchange.toml, neutron_wall_transfer.
+# Only the volume-weighted deposition port is reused in the composed process.
+# Complete interception of escaped fast-alpha energy is an ideal capture condition.
+
+[candidate]
+id = "fixed_volume_wall_capture_receiver"
+name = "Fixed-volume to lumped-wall heat interface"
+format_version = 1
+
+[semantic]
+version = 1
+model_id = "fixed_volume_wall_capture_receiver"
+[[semantic.regions]]
+id = "plasma"
+geometry_kind = "two_declared_cell_locations"
+owner = "declared_system"
+
+[semantic.regions.properties]
+geometry_note = "local source test only; no transport or mesh convergence claim"
+[[semantic.stores]]
+id = "neutron_energy"
+quantity = "energy_density"
+energy_role = "inventory"
+unit = "J/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 0.0, 0.0,]
+reference_scale = 50000.0
+region_id = "plasma"
+ownership = "system_neutron_kinetic_inventory"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[[semantic.stores]]
+id = "wall_energy"
+quantity = "energy"
+energy_role = "inventory"
+unit = "J"
+shape = "scalar"
+initial_value = 1000.0
+reference_scale = 1000.0
+region_id = "plasma"
+ownership = "lumped_wall"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+
+[[semantic.parameters]]
+id = "cell_volumes"
+unit = "m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+value = [ 1.0, 2.0,]
+
+[[semantic.parameters]]
+id = "wall_transfer_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.2
+
+[[semantic.conserved_processes]]
+id = "neutron_wall_transfer"
+balance_kind = "integrated_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "neutron_energy"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "wall_energy"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+energy = "store:neutron_energy"
+rate = "parameter:wall_transfer_rate"
+volumes = "parameter:cell_volumes"
+[semantic.conserved_processes.spatial_relation]
+volume_input = "volumes"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$energy", "$rate",]
+unit = "W/m^3"
+shape = "cells"
+[[semantic.mechanism_subgraphs]]
+id = "fixed_volume_wall_deposition"
+capture_module = "receiver"
+carrier_role = "escaped_fast_alpha_kinetic_energy"
+basis = "The integrated exchange demonstrates volume-weighted deposition into an existing cooled wall. The integration is purely geometric. The neutron rate law is not reused for escaped alpha energy."
+capture_assumption = "Ideal complete interception and thermalization of modeled escaping fast-alpha energy in the matched cooled wall, without a resolved trajectory or material stopping model."
+conserved_processes = [ "neutron_wall_transfer",]
+[[semantic.mechanism_subgraphs.input_ports]]
+process = "neutron_wall_transfer"
+port = "energy"
+role = "carrier_energy_inventory"
+
+[[semantic.mechanism_subgraphs.input_ports]]
+process = "neutron_wall_transfer"
+port = "rate"
+role = "carrier_specific_rate"
+
+[[semantic.mechanism_subgraphs.input_ports]]
+process = "neutron_wall_transfer"
+port = "volumes"
+role = "cell_volume_measure"
+
+[[semantic.mechanism_subgraphs.effect_ports]]
+process = "neutron_wall_transfer"
+store = "neutron_energy"
+role = "carrier_energy_depletion"
+
+[[semantic.mechanism_subgraphs.effect_ports]]
+process = "neutron_wall_transfer"
+store = "wall_energy"
+role = "collected_wall_heat"
+
+
+[semantic.physical_task]
+scope = "Fixed-volume to lumped-wall heat interface"
+energy_boundary = "The declared cell-to-wall adapter exchanges energy internally."
+missing_physics = ["The adapter assumes thermalization and uses a lumped wall. The receiving design supplies the deposition rate and cell volumes."]
+
+[semantic.physical_task.cell_volume_measures]
+neutron_energy = "cell_volumes"
+
+[semantic.physical_task.system_energy_contract]
+required_contributions = [ "neutron_wall_transfer:neutron_energy", "neutron_wall_transfer:wall_energy",]
+required_contributions_basis = "The declared signed contribution at each active interface."

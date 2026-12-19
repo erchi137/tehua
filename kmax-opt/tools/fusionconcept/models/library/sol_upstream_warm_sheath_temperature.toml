@@ -1,0 +1,98 @@
+id = "sol_upstream_warm_sheath_temperature"
+kind = "physical_constraint"
+verification_tier = "independent_reference"
+category = "engineering"
+replaces_constraint_id = "divertor_detachment_temperature"
+priority = 10
+fidelity = "Upstream-fed warm-ion sonic sheath temperature with geometry and neutral momentum loss"
+source = "https://etheses.whiterose.ac.uk/id/eprint/1524/1/jrh_thesis_final.pdf"
+assumptions = ["All the incident upstream heat crosses the expanded tube into the attached sheath. This branch makes no claim for a radiatively detached divertor.", "The target has singly charged ions with nominal ion-to-electron temperature ratio two. The supplied effective sheath coefficient is defined per electron temperature.", "Upstream total pressure and neutral momentum transmission specify the sheath momentum flux. Incumbent target temperature is an activation marker only."]
+activation = ["two_zone_target_temperature"]
+comparison = "<="
+threshold = "maximum_detachment_temperature"
+
+[inputs]
+two_zone_target_temperature = { unit = "K", shape = "scalar" }
+sol_parallel_heat_flux = { unit = "W/m^2", shape = "scalar" }
+sol_upstream_area = { unit = "m^2", shape = "scalar" }
+sol_parallel_target_area = { unit = "m^2", shape = "scalar" }
+sol_upstream_total_pressure = { unit = "Pa", shape = "scalar" }
+sol_neutral_drag = { unit = "1", shape = "scalar" }
+sol_sheath_energy_transmission = { unit = "1", shape = "scalar" }
+sol_ion_mass = { unit = "kg", shape = "scalar" }
+sol_boltzmann_constant = { unit = "J/K", shape = "scalar" }
+
+[outputs]
+value = { unit = "K", shape = "scalar" }
+
+[domain]
+two_zone_target_temperature = [0.0, 6.0e8]
+sol_parallel_heat_flux = [0.0, 1.0e12]
+sol_upstream_area = [1.0e-5, 1.0e5]
+sol_parallel_target_area = [1.0e-5, 1.0e6]
+sol_upstream_total_pressure = [1.0e-3, 2.0e7]
+sol_neutral_drag = [1.0e-6, 1.0]
+sol_sheath_energy_transmission = [2.0, 25.0]
+sol_ion_mass = [1.6e-27, 8.0e-27]
+sol_boltzmann_constant = [1.380649e-23, 1.380649e-23]
+
+[uncertainty]
+lower = -0.10
+upper = 0.10
+basis = "Analytic warm-ion sonic sheath response over target Ti/Te from 1.73 to 2.33 at declared energy transmission."
+unquantified = "Volumetric loss, radiation re-incident on the target, recycling, and ion temperature and sheath profiles outside the stated response envelope."
+
+[expression]
+root = "root"
+
+[expression.nodes]
+expansion = { op = "divide", unit = "1", shape = "scalar", args = ["$sol_upstream_area", "$sol_parallel_target_area"] }
+incident = { op = "multiply", unit = "W/m^2", shape = "scalar", args = ["$sol_parallel_heat_flux", "expansion"] }
+pressure = { op = "multiply", unit = "Pa", shape = "scalar", args = ["$sol_upstream_total_pressure", "$sol_neutral_drag"] }
+weighted_pressure = { op = "multiply", unit = "Pa", shape = "scalar", args = ["pressure", "$sol_sheath_energy_transmission"] }
+velocity = { op = "divide", unit = "m/s", shape = "scalar", args = ["incident", "weighted_pressure"] }
+velocity2 = { op = "multiply", unit = "m^2/s^2", shape = "scalar", args = ["velocity", "velocity"] }
+energy = { op = "multiply", unit = "J", shape = "scalar", args = ["velocity2", "$sol_ion_mass"] }
+temperature = { op = "divide", unit = "K", shape = "scalar", args = ["energy", "$sol_boltzmann_constant"] }
+root = { op = "scale", unit = "K", shape = "scalar", args = ["temperature"], factor = 12.0 }
+
+[[holdout]]
+inputs = { two_zone_target_temperature = 0.0, sol_parallel_heat_flux = 12373310.668057147, sol_upstream_area = 0.09, sol_parallel_target_area = 0.27, sol_upstream_total_pressure = 364.49133600000005, sol_neutral_drag = 0.35, sol_sheath_energy_transmission = 8.0, sol_ion_mass = 4.1513476665e-27, sol_boltzmann_constant = 1.380649e-23 }
+expected = 55000.0
+source = "https://library.psfc.mit.edu/catalog/online_pubs/MFE_formulary_2014.pdf"
+basis = "independent_analytic_solution"
+locator = "Section 11.3, dynamic and static pressure and Bohm criterion. Forward sonic sheath with electron temperature 55000 K, target ion density 3e+19 per cubic metre, and Ti/Te = 1.8."
+
+[[holdout]]
+inputs = { two_zone_target_temperature = 0.0, sol_parallel_heat_flux = 690591706.596085, sol_upstream_area = 0.3, sol_parallel_target_area = 2.1, sol_upstream_total_pressure = 2236.6513800000002, sol_neutral_drag = 0.65, sol_sheath_energy_transmission = 10.0, sol_ion_mass = 4.1513476665e-27, sol_boltzmann_constant = 1.380649e-23 }
+expected = 180000.0
+source = "https://library.psfc.mit.edu/catalog/online_pubs/MFE_formulary_2014.pdf"
+basis = "independent_analytic_solution"
+locator = "Section 11.3, dynamic and static pressure and Bohm criterion. Forward sonic sheath with electron temperature 180000 K, target ion density 9e+19 per cubic metre, and Ti/Te = 2.25."
+
+[[holdout]]
+inputs = { two_zone_target_temperature = 0.0, sol_parallel_heat_flux = 139623904.27210873, sol_upstream_area = 0.2, sol_parallel_target_area = 0.5, sol_upstream_total_pressure = 574.3499840000001, sol_neutral_drag = 0.9, sol_sheath_energy_transmission = 9.0, sol_ion_mass = 4.1513476665e-27, sol_boltzmann_constant = 1.380649e-23 }
+expected = 520000.0
+source = "https://library.psfc.mit.edu/catalog/online_pubs/MFE_formulary_2014.pdf"
+basis = "independent_analytic_solution"
+locator = "Section 11.3, dynamic and static pressure and Bohm criterion. Forward sonic sheath with electron temperature 520000 K, target ion density 1.2e+19 per cubic metre, and Ti/Te = 2.0."
+
+[[checks]]
+kind = "limit"
+input = "sol_parallel_heat_flux"
+inputs = { two_zone_target_temperature = 0.0, sol_parallel_heat_flux = 0.0, sol_upstream_area = 0.17, sol_parallel_target_area = 0.8500000000000001, sol_upstream_total_pressure = 881.833877419355, sol_neutral_drag = 0.62, sol_sheath_energy_transmission = 9.0, sol_ion_mass = 4.1513476665e-27, sol_boltzmann_constant = 1.380649e-23 }
+expected = 0.0
+
+[[checks]]
+kind = "monotone"
+input = "sol_parallel_heat_flux"
+inputs = { two_zone_target_temperature = 0.0, sol_parallel_heat_flux = 192113899.80906543, sol_upstream_area = 0.17, sol_parallel_target_area = 0.8500000000000001, sol_upstream_total_pressure = 881.833877419355, sol_neutral_drag = 0.62, sol_sheath_energy_transmission = 9.0, sol_ion_mass = 4.1513476665e-27, sol_boltzmann_constant = 1.380649e-23 }
+higher = 220930984.78042522
+direction = "increasing"
+
+[[checks]]
+kind = "monotone"
+input = "sol_upstream_total_pressure"
+inputs = { two_zone_target_temperature = 0.0, sol_parallel_heat_flux = 192113899.80906543, sol_upstream_area = 0.17, sol_parallel_target_area = 0.8500000000000001, sol_upstream_total_pressure = 881.833877419355, sol_neutral_drag = 0.62, sol_sheath_energy_transmission = 9.0, sol_ion_mass = 4.1513476665e-27, sol_boltzmann_constant = 1.380649e-23 }
+higher = 1014.1089590322581
+direction = "decreasing"

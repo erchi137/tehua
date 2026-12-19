@@ -1,0 +1,224 @@
+[case]
+id = "closed_torus"
+model_gaps = ["Full 3D flux surfaces and mode coupling are unresolved.", "Blanket capture, coil supply, fuel recycling and the recirculating plant budget are reduced design assumptions.", "Profile, atomic, transport and closure-form errors beyond the declared support remain unquantified."]
+name = "Stationary D–T shell concept"
+
+    [case.constraint_model_gaps.frc_tilt]
+    missing_physics = "The thermal-ion tilt screen omits the response of the energetic beam population, including self-consistent fast-ion orbit redistribution and three-dimensional mode coupling."
+    required_validation = "Resolve the n=1 tilt response in a beam-driven three-dimensional kinetic model or with matched mode and energetic-particle diagnostics."
+    source = "https://www.osti.gov/servlets/purl/2586639"
+
+    [case.constraint_model_gaps.mirror_interchange]
+    missing_physics = "The open-field shells lack a shot-matched axial curvature and pressure profile for the flute integral."
+    required_validation = "Supply the measured or reconstructed open-field geometry and axial pressure before deciding the interchange constraint."
+    source = "https://doi.org/10.1088/1741-4326/ad4536"
+
+    [case.constraint_model_gaps.partially_detached_target_load]
+    missing_physics = "The fixed partial-detachment branch omits high-power impurity and neutral transport, radiation redistribution and transient target loads."
+    required_validation = "Establish and validate detachment and peak target heat flux at the actual SOL power and seeding conditions with a coupled edge-divertor analysis."
+    source = "https://doi.org/10.1088/1741-4326/ac3699"
+
+[critical_gradient]
+critical_R_over_LT = 5.0
+electric_field_gradient_V_m2 = 500.0
+electromagnetic_response = 1.0
+relative_error = [-0.2, 0.2]
+source = "https://doi.org/10.1038/s41598-023-29168-w"
+stiffness = 0.6
+transition_width = 0.3
+
+[synchrotron]
+wall_reflectivity = 0.8
+
+[current_drive]
+noninductive = true
+bootstrap_pressure_coefficient = 0.55
+efficiency_1e20_A_W_m2 = 0.3
+
+[dt_fuel]
+closed_fuel_residence_s = 10.0
+initial_ash_density_fraction = 1.0e-6
+open_particles_per_species_s = 1.0e22
+particles_per_species_s = 3.2e21
+
+[geometry]
+elongation = 1.15
+external_field_T = 5.0
+length_m = 18.0
+major_radius_m = 10.0
+metric = "toroidal"
+plasma_current_A = 1.10e7
+radius_m = 3.0
+triangularity = 0.2
+
+    [geometry.curve_coils]
+    clearance_m = 3.5
+    count = 32
+    current_A = 6.65625e6
+    helical_pitch_m = 0.0
+    mode = 1
+    wire_radius_m = 0.32
+
+    [geometry.magnet_engineering]
+    allowable_stress_Pa = 4.0e8
+    copper_fraction = 0.7
+    detection_time_s = 0.1
+    field_relative_error = [-0.1, 0.1]
+    heat_sink_temperature_K = 310.0
+    maximum_critical_current_fraction = 0.65
+    maximum_dump_voltage_V = 10000.0
+    maximum_hotspot_temperature_K = 300.0
+    maximum_winding_heat_rejection_W_m3 = 800000.0
+    minimum_temperature_margin_K = 1.5
+    operating_temperature_K = 4.5
+    quench_relative_error = [-0.15, 0.2]
+    refrigerator_fraction_of_carnot = 0.25
+    source = "https://www.osti.gov/pages/servlets/purl/1559018"
+    static_leak_W_m2 = 0.5
+    stress_relative_error = [-0.1, 0.2]
+    superconducting_fraction = 0.25
+    support_section_m2 = 1.35
+    support_span_m = 3.5
+    turns_per_winding = 100
+
+        [geometry.magnet_engineering.material]
+        critical_current_relative_error = [-0.12, 0.12]
+        critical_temperature_K = 17.5
+        family = "Nb3Sn"
+        pinning_scale_AT_m2 = 3.0e11
+        upper_critical_field_T = 28.0
+
+            [geometry.magnet_engineering.material.stabilizer]
+            heat_capacity_J_m3_K = [1000.0, 100000.0, 2.2e6, 3.1e6, 3.45e6]
+            resistivity_ohm_m = [1.7e-10, 2.0e-10, 3.7e-9, 1.0e-8, 1.7e-8]
+            temperature_K = [4.5, 20.0, 100.0, 200.0, 300.0]
+
+    [geometry.neutron_transport]
+    blanket_removal_m_inv = 14.0
+    first_wall_removal_m_inv = 0.4
+    irradiation_time_s = 3.0e7
+    poloidal_panels = 8
+    relative_error = [-0.15, 0.15]
+    shield_removal_m_inv = 25.0
+    source = "https://doi.org/10.1016/j.fusengdes.2019.01.141"
+    toroidal_panels = 12
+    tritons_per_blanket_collision = 1.25
+    winding_removal_m_inv = 4.0
+
+    # 2.45 MeV one-group response for the reference material stack.
+    # Material homogenization and evaluated transport moments are documented
+    # in docs/STAGE9_LONGRUN_GO_NOGO.md.
+    [geometry.neutron_transport_by_channel.dd_neutron]
+    reaction_channel = "dd_neutron"
+    source_neutron_energy_eV = 2.45e6
+    first_wall_removal_m_inv = 26.31776
+    blanket_removal_m_inv = 13.68995
+    shield_removal_m_inv = 24.02873
+    winding_removal_m_inv = 18.37263
+    tritons_per_blanket_collision = 0.0
+    irradiation_time_s = 3.0e7
+    poloidal_panels = 8
+    toroidal_panels = 12
+    relative_error = [-0.25, 0.25]
+    source = "https://doi.org/10.1016/j.nds.2024.01.001"
+
+    [geometry.radial_build]
+    blanket_m = 0.25
+    first_wall_m = 0.06
+    minimum_bore_radius_m = 1.0
+    shield_m = 0.2
+    sol_m = 0.05
+    support_m = 0.40
+    vessel_and_gap_m = 0.05
+
+    [geometry.toroidal_equilibrium]
+    ballooning_energy_error = [-0.01, 0.01]
+    conducting_wall_radius_m = 3.3
+    current_profile_exponent = 1.0
+    feedback_gamma_tau = 1.5
+    ripple_relative_error = [-0.15, 0.15]
+
+[plant]
+auxiliary_thermal_time_s = 0.1
+meter_relative_error = 0.02
+wall_plug_efficiency = [0.45, 0.55, 0.65]
+
+    [plant.heat_engine]
+    first_wall_recovery_fraction = 0.35
+    target_recovery_fraction = 0.50
+    cold_K = 310.0
+    fraction_of_carnot = [0.5, 0.6, 0.7]
+    hot_K = 800.0
+
+[plasma]
+axis_density_m3 = 3.1e19
+edge_density_fraction = 0.9
+effective_ion_charge = 1.0
+free_free_zeff = 1.0
+initial_electron_axis_eV = 9000.0
+initial_electron_edge_eV = 3000.0
+initial_ion_axis_eV = 10000.0
+initial_ion_edge_eV = 3200.0
+ion_mass_u = 2.5
+reservoir_eV = 750.0
+
+[rf]
+footprint_m = 1.6500000000000001
+ion_power_fraction = 0.35
+power_W = 6.0e8
+
+[run]
+duration_s = 0.04
+shells = 4
+
+[sol_two_zone]
+conductivity_reference_temperature_K = 1.0e6
+core_penetration = 0.05
+footprint_relative_error = [-0.15, 0.15]
+free_streaming_fraction = 0.2
+impurity_fraction = 0.001
+maximum_detached_temperature_eV = 10.0
+# The core-penetrating fraction uses fully stripped neon (mean charge at keV temperatures).
+mean_charge = 10.0
+momentum_cross_section_m2 = 3.0e-19
+neutral_density_m3 = 2.0e18
+radiating_length_fraction = 0.15
+reference_conductivity_W_m_K = 2000.0
+sheath_energy_transmission = 7.0
+source = "https://pure.mpg.de/pubman/item/item_3356949_4/component/file_3357394/Rozhansky_Multi.pdf"
+# Ne, OPEN-ADAS ADF11 year 89 PLT/SCD/ACD at n_e = 1e20 m^-3.
+# Coronal stage populations weight the PLT line power; continuum is handled separately in the core.
+# https://open.adas.ac.uk/element/detail/adf11/plt89/plt89_ne.dat
+table_temperature_K = [
+    1.160451812e+04, 1.460922275e+04, 1.839192177e+04, 2.315405769e+04, 2.914923161e+04, 3.669670841e+04,
+    4.619841875e+04, 5.816036335e+04, 7.321955938e+04, 9.217796394e+04, 1.160451812e+05, 1.460922275e+05,
+    1.839192177e+05, 2.315405769e+05, 2.914923161e+05, 3.669670841e+05, 4.619841875e+05, 5.816036335e+05,
+    7.321955938e+05, 9.217796394e+05, 1.160451812e+06, 1.460922275e+06, 1.839192177e+06, 2.315405769e+06,
+    2.914923161e+06, 3.669670841e+06, 4.619841875e+06, 5.816036335e+06, 7.321955938e+06, 9.217796394e+06,
+    1.160451812e+07, 1.460922275e+07, 1.839192177e+07, 2.315405769e+07, 2.914923161e+07, 3.669670841e+07,
+    4.619841875e+07, 5.816036335e+07, 7.321955938e+07, 9.217796394e+07, 1.160451812e+08, 1.460922275e+08,
+    1.839192177e+08, 2.315405769e+08, 2.914923161e+08, 3.669670841e+08, 4.619841875e+08, 5.816036335e+08,
+]
+table_line_coefficients_W_m3 = [
+    5.437048005e-39, 1.531710840e-37, 1.960517473e-36, 6.048735726e-36, 1.219995236e-35, 7.734739910e-35,
+    4.059108384e-34, 1.485676623e-33, 4.269542003e-33, 1.111584944e-32, 2.103877763e-32, 3.101301330e-32,
+    4.068760643e-32, 5.070848677e-32, 6.203228854e-32, 7.457037819e-32, 7.499102805e-32, 4.641948745e-32,
+    1.587027447e-32, 4.887177828e-33, 1.831053949e-33, 9.762340791e-34, 9.759321446e-34, 1.640466167e-33,
+    2.804172105e-33, 3.822972240e-33, 3.802667980e-33, 2.761845433e-33, 1.677493161e-33, 9.782042940e-34,
+    5.825208507e-34, 3.587643922e-34, 2.278464627e-34, 1.480292483e-34, 9.788404624e-35, 6.558905145e-35,
+    4.441253848e-35, 3.029497680e-35, 2.079279184e-35, 1.434273496e-35, 9.935629135e-36, 6.903638812e-36,
+    4.810012834e-36, 3.358980586e-36, 2.350190438e-36, 1.646961555e-36, 1.155753449e-36, 8.119495748e-37,
+]
+target_temperature_relative_error = [-0.15, 0.15]
+
+[target]
+base_area_m2 = 30.0
+flux_expansion = 7.0
+incidence_angle_rad = 0.05235987755982988
+rating_W_m2 = 1.0e7
+rating_source = "https://www.iter.org/machine/divertor"
+
+[transport]
+bulk = "closed_field_core"
+outer = "conducting_reservoir"
+radial_model = "critical_gradient"

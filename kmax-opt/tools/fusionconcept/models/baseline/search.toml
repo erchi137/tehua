@@ -1,0 +1,14 @@
+[search]
+seed = 178
+seed_input = "models/baseline/mirror.toml"
+mechanism_sources = ["models/baseline/electrostatic.toml"]
+seed_group = "declared-task"
+children_per_generation = 1
+numeric_limit_s = 1800.0
+task_limit_s = 600.0
+record_gaps_only = true
+
+[search.seed_solve]
+dt_s = 5e-7
+steps = 40
+tolerance = 0.001

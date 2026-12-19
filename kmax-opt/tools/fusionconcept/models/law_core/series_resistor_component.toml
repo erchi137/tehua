@@ -1,0 +1,15 @@
+# Optional stock and installation ports for models/baseline/enclosure.toml.
+[[semantic.component_catalog]]
+id = "series_load"
+family = "series_resistor"
+basis = "Ideal, lumped, temperature-independent ohmic element in series with a winding of constant self-inductance. At the declared local thermal contact the element deposits all I^2 R power without an independent heat or energy reservoir."
+required_conditions = []
+max_units = 1
+resistance_ohm = 0.4
+thermal_contacts = ["thermal", "converter_buffer"]
+
+[[semantic.component_catalog.windings]]
+current_store = "coil_current"
+magnetic_energy_store = "coil_energy"
+inductance_parameter = "coil_inductance"
+interval_current_process = "interval_coil_current"

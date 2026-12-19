@@ -1,0 +1,39 @@
+[phase01_reference]
+relative_tolerance = 0.001
+
+    [phase01_reference.energy_partition]
+    reaction_temperature_K = 4.828639989732e7
+    hotter_temperature_K = 5.802259060775041e7
+    late_time_s = 2.0e-5
+    alpha_deposition_fraction = 0.0
+    alpha_inventory_fraction = 1.0
+    neutron_deposition_fraction = 0.2
+    wall_capture_fraction = 0.8
+    assumptions = "D-T releases 3.5 MeV alpha plus 14.1 MeV neutron; alpha birth enters a one-group inventory, 20% of neutron energy deposits in plasma, 80% wall capture applies only to remaining unassigned fusion energy; detailed neutron transport omitted."
+        [phase01_reference.energy_partition.expected_MeV]
+        released_MeV = 17.6
+        plasma_deposition_MeV = 2.82
+        fast_alpha_inventory_MeV = 3.5
+        wall_deposition_MeV = 9.024
+        system_escape_MeV = 2.256
+        channel_sum_MeV = 17.6
+
+    [phase01_reference.magnetic_pressure]
+    B_T = 1.0
+    plasma_pressure_Pa = 397887.3577297384
+    assumptions = "Static, uniform scalar pressure balanced against magnetic pressure B^2/(2 mu0); no curvature, topology, surface-current, or stability claim. This verifies one local ideal stress relation only."
+        [phase01_reference.magnetic_pressure.expected]
+        magnetic_pressure_Pa = 397887.3577297384
+        beta = 1.0
+
+    [phase01_reference.adiabatic_compression]
+    gamma = 1.6666666666666667
+    initial_internal_energy_J = 120.0
+    initial_volume_m3 = 1.0
+    final_volume_m3 = 0.125
+    assumptions = "Reversible adiabatic compression of a monatomic ideal gas, gamma=5/3; no radiation, dissociation, or phase change. Work is positive when done on the gas."
+        [phase01_reference.adiabatic_compression.expected]
+        final_internal_energy_J = 480.0
+        reversible_work_on_gas_J = 360.0
+        final_to_initial_temperature_ratio = 4.0
+        final_to_initial_density_ratio = 8.0

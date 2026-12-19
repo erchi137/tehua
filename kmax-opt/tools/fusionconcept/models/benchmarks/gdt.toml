@@ -1,0 +1,129 @@
+[case]
+id = "gdt_ecrh"
+name = "Budker GDT combined NBI and ECRH"
+source = "https://arxiv.org/abs/1411.6288"
+model_gaps = ["Power partition uses the narrow-profile companion discharge analysis; its deposition map and limiter radius are not shot-matched to the 660 eV repeat-shot measurement", "Prescribed target density and a cold seed at beam onset. Plasma-gun injection and switch-off, ionization and parallel particle exhaust need a particle balance", "The analytic transport model represents companion-operation shear with one effective rate. It omits the time-resolved bias profile, nonlinear flute dynamics and electrical work at the limiter", "Fast-ion orbit distribution, turning-point pressure, evolving CX neutral profile and independent ion-temperature data unavailable", "Drive switch shapes are unresolved at the numerical ramp scale; the cold target scale is from a separate series", "D-D beam-target and thermonuclear power, electrode work and material enthalpy are outside the model"]
+
+[case.constraint_model_gaps.mirror_interchange]
+missing_physics = "The adverse-curvature linear screen omits nonlinear vortex saturation and the time-resolved biased-edge and end-wall response."
+required_validation = "Resolve vortex saturation and limiter transport with measured bias and mode data or an independently validated nonlinear model."
+source = "https://doi.org/10.3367/UFNe.2016.09.037967"
+
+[case.constraint_model_gaps."domain:gas_dynamic_end_flow:1"]
+missing_physics = "The ion pitch scattering model and the measured ion profile are independent of the electron-temperature comparison. The gas-dynamic reduction cannot establish validity when the effective collision length exceeds the trap length."
+required_validation = "Compare time- and shell-resolved ion pitch scattering and end flux with measured open-field profiles or a validated kinetic transport calculation."
+source = "https://doi.org/10.1088/0741-3335/55/6/063001"
+
+[run]
+shells = 4
+shell_edges_m = [0.0, 0.035, 0.07, 0.12, 0.17]
+# Solver time zero is the published NBI onset at 3.7 ms from Bagryansky et al. Fig. 1.
+duration_s = 0.0049
+step_s = 0.000025
+comparison_s = 0.0030
+
+[geometry]
+metric = "cylindrical"
+radius_m = 0.17
+length_m = 7.0
+external_field_T = 0.27
+mirror_ratio = 35.0
+
+[geometry.paraxial_open_line]
+source = "https://doi.org/10.3367/UFNe.2016.09.037967"
+basis = "Symmetric paraxial two-zone line. The central adverse curvature scale is the midplane tube radius divided by half-length squared; the companion bias campaign employed nearly straight end cells (Sec. 6.3 and Table 5). Isotropic central pressure is doubled. The 50% weight variation is an assumed sensitivity of this reduced geometry, without measured turning-point or end profiles."
+path_m = [0.0, 3.5, 4.5]
+field_T = [0.27, 0.27]
+curvature_per_m = [-0.013877551, 0.0]
+effective_pressure_ratio = [2.0, 1.2]
+midplane_radius_m = 0.17
+relative_model_error = [-0.5, 0.5]
+
+[plasma]
+axis_density_m3 = 6.6e18
+edge_density_fraction = 0.45
+ion_mass_u = 2.014
+effective_ion_charge = 1.0
+free_free_zeff = 1.0
+# FEC 2016 EX/P8-46 §2 reports a 3–5 eV target during plasma-gun filling.
+# Use the midpoint with thermalized ions and a cold radial reservoir at the same scale.
+initial_electron_axis_eV = 4.0
+initial_electron_edge_eV = 4.0
+initial_ion_axis_eV = 4.0
+initial_ion_edge_eV = 4.0
+reservoir_eV = 4.0
+
+[transport]
+bulk = "gas_dynamic"
+outer = "conducting_reservoir"
+radial_model = "classical_shear"
+# Ambipolar barrier 2.6–3.1 kTe from Doppler measurements plus 2 kTe
+# flux-weighted escaping kinetic energy. Ion term is ideal enthalpy.
+electron_end_energy_kTe = 4.85
+ion_end_energy_kTi = 2.5
+
+[radial_shear]
+source = "https://doi.org/10.3367/UFNe.2016.09.037967"
+basis = "Companion bias experiments report 15–40 V/cm. Use 27.5 V/cm and bracket both values. The shear-layer width is an order estimate from the edge potential gradient in Ivanov and Prikhodko (2017), Fig. 20. The ideal curvature drive uses R_c ~ (L/2)^2/a and the 7 cm heated-core scale; it is an envelope model for the biased pulse."
+electric_field_V_m = 2750.0
+shear_width_m = 0.04
+curvature_radius_m = 72.06
+pressure_length_m = 0.07
+
+[beam]
+injected_power_W = 5e6
+# Bagryansky et al. NF 55 053009 § 5.1 estimates 1.4 MW trapped out of 5 MW.
+untrapped_fraction = 0.72
+# NBI cutoff at 8.2 ms, relative to beam onset at 3.7 ms. One step smooths the unresolved switch.
+shutdown_s = 0.0045
+shutdown_ramp_s = 0.000025
+energy_eV = 25000.0
+slowing_groups = 5
+lowest_group_eV = 3000.0
+mass_u = 2.014
+charge = 1.0
+deposition_radius_fraction = 0.0
+deposition_width_fraction = 1.0
+initial_inventory_J = 0.0
+reference_inventory_J = 10000.0
+[beam.cx_lifetime_reference]
+source = "https://doi.org/10.1016/S0022-3115(98)00510-8"
+basis = "Conditioned-wall GDT fast-ion CX lifetime near 10 ms, summarized in Ivanov and Prikhodko (2013), Sec. 4. Convert the approximately 15 keV companion beam scale using the same atomic CX rate as the solved model. This is a uniform equivalent atomic density, not a spatial diagnostic of the ECRH shots."
+energy_eV = 15000.0
+lifetime_s = 0.01
+
+[rf]
+power_W = 700000.0
+# ECRH starts at 6.1 ms on the experimental clock and lasts 2.5 ms.
+startup_s = 0.0024
+startup_ramp_s = 0.000025
+# Narrow deposition regime, ray-traced 210 kW inside 7 cm. The remainder bypasses this shell model.
+outside_core_fraction = 0.70
+
+[rf.annular_deposition]
+source = "https://doi.org/10.1088/0029-5515/55/5/053009"
+basis = "Approximate relative heights of the 0.5 cm bins in Fig. 14 within r < 7 cm. Integrate over midplane annuli, then normalize to the separately published 210 kW core integral. This companion-discharge shape does not include the feedback of evolving temperatures on ray absorption."
+bin_edges_m = [0.0, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03, 0.035, 0.04, 0.045, 0.05, 0.055, 0.06, 0.065, 0.07]
+relative_areal_power_density = [15.15, 13.4, 9.15, 6.05, 4.0, 3.0, 2.15, 1.5, 0.96, 0.5, 0.22, 0.16, 0.04, 0.0]
+
+[reference]
+electron_axis_eV = 660.0
+electron_axis_observed_range = [610.0, 710.0]
+electron_axis_at_rf_start_eV = [120.0, 180.0]
+mirror_ratio = 35.0
+rf_W = 700000.0
+nbi_W = 5e6
+# Independent collisional-drag estimate at t=6.7 ms in the companion discharge, integrated over the plasma.
+beam_to_electron_W = 650000.0
+comparison_s = 0.0030
+transverse_thermal_loss_fraction = [0.0, 0.15]
+
+[reference_basis]
+comparison_s = "The solver clock begins at the 3.7 ms NBI onset in Bagryansky et al. Fig. 1. The comparison is 0.6 ms after ECRH onset at 6.1 ms. The 3–5 eV cold-target scale is from https://nucleus.iaea.org/sites/fusionportal/Shared%20Documents/FEC%202016/fec2016-preprints/preprint0478.pdf §2."
+electron_axis_at_rf_start_eV = "Published NBI-only range in the reduced-field configuration from Bagryansky et al. § The Gas Dynamic Trap. The range spans plasma densities and is a diagnostic for the beam build-up."
+beam_to_electron_W = "Bagryansky et al. NF 55 053009 § 5.1 estimates 650 kW using measured profiles and MCFIT at t=6.7 ms, about 550 kW deposited beyond 0.10 m. The reference includes plasma beyond the modeled limiter and is diagnostic only."
+transverse_thermal_loss_fraction = "Diagnostic model-form comparison only. Ivanov and Prikhodko (2013) report transverse loss at most 15% in earlier NBI-heated GDT campaigns with dominant end loss. This is an independent radial-loss scale for stabilized operation and cannot calibrate a coefficient or bound the 660 eV ECRH shots. https://doi.org/10.1088/0741-3335/55/6/063001"
+
+[sensitivity]
+scope = "Finite support: Thomson density and conditioned/unconditioned CX scenarios, plus companion bias-field bounds of 15–40 V/cm for the analytic shear closure. The shear input is an effective pulse-envelope estimate."
+scenarios = [{density = 0.8484848485, neutrals = 1.0, shear = 1.4545454545}, {density = 1.1515151515, neutrals = 1.0, shear = 0.5454545455}, {density = 0.8484848485, neutrals = 10.0, shear = 1.4545454545}, {density = 1.1515151515, neutrals = 10.0, shear = 0.5454545455}]

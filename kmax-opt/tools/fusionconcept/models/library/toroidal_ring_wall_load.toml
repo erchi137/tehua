@@ -1,0 +1,107 @@
+id = "toroidal_ring_wall_load"
+kind = "physical_constraint"
+verification_tier = "independent_reference"
+category = "engineering"
+replaces_constraint_id = "neutron_wall_load"
+priority = 10
+fidelity = "Outboard thin-ring geometric correction to incident first-wall peak screening"
+source = "https://doi.org/10.13182/NT76-A31696"
+assumptions = ["Optically thin isotropic ring source, circular-equivalent midplane wall and straight first-hit rays.", "The existing peak-to-mean allowance stays as a conservative design allowance. It can include effects overlapping the ring correction.", "Cross-section shape, volumetric source spread, ports and shielding need independent three-dimensional transport."]
+activation = ["first_wall_neutron_power"]
+comparison = "<="
+threshold = "neutron_wall_limit"
+
+[inputs]
+first_wall_inverse_aspect_ratio = { unit = "1", shape = "scalar" }
+first_wall_neutron_power = { unit = "W", shape = "scalar" }
+first_wall_area = { unit = "m^2", shape = "scalar" }
+neutron_peak_to_mean = { unit = "1", shape = "scalar" }
+
+[outputs]
+value = { unit = "W/m^2", shape = "scalar" }
+
+[domain]
+first_wall_inverse_aspect_ratio = [0, 0.45]
+first_wall_neutron_power = [0, 20000000000]
+first_wall_area = [10, 100000]
+neutron_peak_to_mean = [1, 3]
+
+[uncertainty]
+lower = -0.02
+upper = 0.02
+basis = "Two-percent relative approximation enclosure for the stated circular thin-ring direct-streaming reference on 0 <= a/R <= 0.45."
+unquantified = "Three-dimensional first-wall and port geometry, neutron scattering and volumetric source distribution."
+
+[[calibration]]
+first_wall_inverse_aspect_ratio = 0.2
+first_wall_neutron_power = 100000000
+first_wall_area = 100
+neutron_peak_to_mean = 1
+
+[[calibration]]
+first_wall_inverse_aspect_ratio = 0.4
+first_wall_neutron_power = 100000000
+first_wall_area = 100
+neutron_peak_to_mean = 1
+
+[expression]
+root = "root"
+
+[expression.nodes]
+unity = { op = "dimensionless_power", unit = "1", shape = "scalar", args = ["$first_wall_inverse_aspect_ratio"], factor = 0 }
+linear = { op = "scale", unit = "1", shape = "scalar", args = ["$first_wall_inverse_aspect_ratio"], factor = 0.415 }
+square = { op = "multiply", unit = "1", shape = "scalar", args = ["$first_wall_inverse_aspect_ratio", "$first_wall_inverse_aspect_ratio"] }
+quadratic = { op = "scale", unit = "1", shape = "scalar", args = ["square"], factor = 0.783 }
+rise = { op = "add", unit = "1", shape = "scalar", args = ["unity", "linear"] }
+geometry = { op = "subtract", unit = "1", shape = "scalar", args = ["rise", "quadratic"] }
+mean = { op = "divide", unit = "W/m^2", shape = "scalar", args = ["$first_wall_neutron_power", "$first_wall_area"] }
+allowance = { op = "multiply", unit = "W/m^2", shape = "scalar", args = ["mean", "$neutron_peak_to_mean"] }
+root = { op = "multiply", unit = "W/m^2", shape = "scalar", args = ["allowance", "geometry"] }
+
+[[holdout]]
+inputs = { first_wall_inverse_aspect_ratio = 0.05, first_wall_neutron_power = 100000000, first_wall_area = 100, neutron_peak_to_mean = 1 }
+expected = 1031420.6718715351
+source = "https://jaschwartz.net/journal/torus-ring-fluxes.html"
+basis = "independent_analytic_solution"
+locator = "Outboard visible-ring integral, section Outboard wall flux, independent Simpson quadrature at a/R = 0.05"
+
+[[holdout]]
+inputs = { first_wall_inverse_aspect_ratio = 0.15, first_wall_neutron_power = 100000000, first_wall_area = 100, neutron_peak_to_mean = 1 }
+expected = 1049795.7571163033
+source = "https://jaschwartz.net/journal/torus-ring-fluxes.html"
+basis = "independent_analytic_solution"
+locator = "Outboard visible-ring integral, section Outboard wall flux, independent Simpson quadrature at a/R = 0.15"
+
+[[holdout]]
+inputs = { first_wall_inverse_aspect_ratio = 0.3333333333333333, first_wall_neutron_power = 100000000, first_wall_area = 100, neutron_peak_to_mean = 1 }
+expected = 1046296.7563916806
+source = "https://jaschwartz.net/journal/torus-ring-fluxes.html"
+basis = "independent_analytic_solution"
+locator = "Outboard visible-ring integral, section Outboard wall flux, independent Simpson quadrature at a/R = 0.3333333333333333"
+
+[[holdout]]
+inputs = { first_wall_inverse_aspect_ratio = 0.45, first_wall_neutron_power = 100000000, first_wall_area = 100, neutron_peak_to_mean = 1 }
+expected = 1035732.6661959661
+source = "https://jaschwartz.net/journal/torus-ring-fluxes.html"
+basis = "independent_analytic_solution"
+locator = "Outboard visible-ring integral, section Outboard wall flux, independent Simpson quadrature at a/R = 0.45"
+
+[[checks]]
+kind = "limit"
+input = "first_wall_inverse_aspect_ratio"
+inputs = { first_wall_inverse_aspect_ratio = 0, first_wall_neutron_power = 100000000, first_wall_area = 100, neutron_peak_to_mean = 1.35 }
+expected = 1350000
+absolute_tolerance = 1e-8
+
+[[checks]]
+kind = "zero_drive"
+input = "first_wall_neutron_power"
+inputs = { first_wall_inverse_aspect_ratio = 0.3, first_wall_neutron_power = 0, first_wall_area = 100, neutron_peak_to_mean = 1 }
+expected = 0
+
+[[checks]]
+kind = "monotone"
+input = "first_wall_neutron_power"
+inputs = { first_wall_inverse_aspect_ratio = 0.3, first_wall_neutron_power = 100000000, first_wall_area = 100, neutron_peak_to_mean = 1 }
+higher = 200000000
+direction = "increasing"

@@ -1,0 +1,9 @@
+[deps]
+FusionConceptStage01 = "b52380da-1b1b-4c20-bf64-dad056ff018a"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+
+[sources]
+FusionConceptStage01 = {path = "../tools/fusionconcept"}

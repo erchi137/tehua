@@ -1,0 +1,10 @@
+[search]
+seed = 178
+seed_input = "models/baseline/enclosure.toml"
+seed_result = "runs/baseline-enclosure-seed/result.toml"
+mechanism_sources = ["models/baseline/radiant_interface.toml"]
+seed_group = "buffered-enclosure"
+children_per_generation = 1
+relative_comparison_resolution = 1e-5
+numeric_limit_s = 1800.0
+task_limit_s = 600.0

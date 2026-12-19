@@ -1,0 +1,67 @@
+id = "closed_surface_gyro_bohm"
+kind = "process_closure"
+category = "closed_surface_radial_heat_diffusivity"
+priority = 10
+verification_tier = "analytic_identity"
+fidelity = "Local electron-driven gyro-Bohm heat diffusion with separate warm-ion acoustic response"
+source = "https://heds-center.llnl.gov/sites/heds_center/files/2024-08/2-08-24_boozer.pdf"
+assumptions = ["Local magnetized electrostatic mixing length on closed surfaces. The electron pressure scale controls E-cross-B transport and is kept separate from the isothermal acoustic speed.", "The finite-volume conductivity, shell fluxes, boundary losses and inventory balance remain those of the bound host model.", "Thermal temperatures in K; the input diffusivity scale supplies the field, ion mass and effective radial gradient length."]
+
+[inputs]
+te = { unit = "K", shape = "cells", space = "radial", spatial_extents = [] }
+ti = { unit = "K", shape = "cells", space = "radial", spatial_extents = [] }
+scale = { unit = "m^2/s", shape = "cells", space = "radial", spatial_extents = [] }
+T = { unit = "K", shape = "scalar" }
+
+[outputs]
+value = { unit = "m^2/s", shape = "cells", space = "radial", spatial_extents = [] }
+
+[domain]
+te = [0, 10000000000]
+ti = [0, 10000000000]
+scale = [0, 100]
+T = [100000, 1000000000]
+
+[uncertainty]
+lower = -0.35
+upper = 0.35
+basis = "Declared local closure sensitivity band around the analytic mixing-length scale, evaluated separately from uncertainty in the trajectory inputs."
+unquantified = "Turbulence spectra, electromagnetic stabilization, species-specific turbulent fluxes, temperature-gradient stiffness and nonlocal transport."
+
+[expression]
+root = "root"
+
+[expression.nodes]
+electron = { op = "divide", unit = "1", shape = "cells", args = ["$te", "$T"] }
+thermal = { op = "add", unit = "K", shape = "cells", args = ["$te", "$ti"] }
+normalized = { op = "divide", unit = "1", shape = "cells", args = ["thermal", "$T"] }
+acoustic = { op = "dimensionless_power", unit = "1", shape = "cells", args = ["normalized"], factor = 0.5 }
+weight = { op = "multiply", unit = "1", shape = "cells", args = ["electron", "acoustic"] }
+root = { op = "multiply", unit = "m^2/s", shape = "cells", args = ["$scale", "weight"] }
+
+[[holdout]]
+inputs = { T = 10000000, te = [10000000, 40000000, 90000000, 160000000], ti = [0, 0, 0, 0], scale = [0.5, 0.5, 0.5, 0.5] }
+expected = [0.5, 4, 13.5, 32]
+source = "https://doi.org/10.1088/1742-6596/561/1/012022"
+basis = "independent_analytic_solution"
+locator = "Villard et al. gyro-Bohm reference unit with electron sound speed. Evaluate the dimensional length and acoustic velocity ratios for cold ions."
+
+[[holdout]]
+inputs = { T = 10000000, te = [10000000, 20000000, 40000000, 80000000], ti = [30000000, 70000000, 120000000, 170000000], scale = [0.4, 0.4, 0.4, 0.4] }
+expected = [0.8, 2.4, 6.4, 16]
+source = "https://pubs.aip.org/aip/pop/article/29/2/020901/2842546/Mathematical-tricks-for-pseudopotentials-in-the"
+basis = "independent_analytic_solution"
+locator = "Section III A, equation (39) long-wavelength limit for warm isothermal ions. Use acoustic speed ratios 2, 3, 4, 5 and electron Bohm diffusivity ratios 1, 2, 4, 8."
+
+[[checks]]
+kind = "zero_drive"
+input = "te"
+inputs = { T = 10000000, te = [0, 0, 0, 0], ti = [30000000, 70000000, 120000000, 170000000], scale = [0.4, 0.4, 0.4, 0.4] }
+expected = [0, 0, 0, 0]
+
+[[checks]]
+kind = "monotone"
+input = "te"
+inputs = { T = 10000000, te = [10000000, 20000000, 40000000, 80000000], ti = [30000000, 70000000, 120000000, 170000000], scale = [0.4, 0.4, 0.4, 0.4] }
+higher = [20000000, 40000000, 80000000, 160000000]
+direction = "increasing"

@@ -1,0 +1,15 @@
+[search]
+seed = 41672
+seed_input = "models/baseline/gdt_electron_core.toml"
+seed_result = "runs/gdt-electron-control-20261121/seed/result.toml"
+seed_group = "gdt-electron-core-window"
+root_edit_coverage = 2
+children_per_generation = 2
+generations = 1
+max_proposals = 3
+numeric_limit_s = 1500.0
+task_limit_s = 450.0
+record_gaps_only = true
+
+[search.diagnostic_objectives]
+gdt-electron-core-window = "transient_electron_heating"

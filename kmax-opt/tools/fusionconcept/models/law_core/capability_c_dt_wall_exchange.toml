@@ -1,0 +1,321 @@
+[candidate]
+id = "capability_c_dt_wall_exchange"
+name = "declared D-T release and fixed-cell to lumped-wall transfer"
+format_version = 1
+
+[semantic]
+version = 1
+model_id = "capability_c_dt_wall_exchange"
+[[semantic.regions]]
+id = "plasma"
+geometry_kind = "two_declared_cell_locations"
+owner = "declared_system"
+
+[semantic.regions.properties]
+geometry_note = "local source test only; no transport or mesh convergence claim"
+[[semantic.stores]]
+id = "deuterium"
+quantity = "species_density"
+unit = "1/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 1e+20, 8e+19,]
+reference_scale = 1e+20
+region_id = "plasma"
+ownership = "system_species"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[semantic.stores.conserved_properties]
+nucleon_number = 2.0
+charge_number = 1.0
+[[semantic.stores]]
+id = "tritium"
+quantity = "species_density"
+unit = "1/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 9e+19, 7e+19,]
+reference_scale = 1e+20
+region_id = "plasma"
+ownership = "system_species"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[semantic.stores.conserved_properties]
+nucleon_number = 3.0
+charge_number = 1.0
+[[semantic.stores]]
+id = "helium"
+quantity = "species_density"
+unit = "1/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 0.0, 0.0,]
+reference_scale = 1e+20
+region_id = "plasma"
+ownership = "system_species"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[semantic.stores.conserved_properties]
+nucleon_number = 4.0
+charge_number = 2.0
+[[semantic.stores]]
+id = "neutrons"
+quantity = "species_density"
+unit = "1/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 0.0, 0.0,]
+reference_scale = 1e+20
+region_id = "plasma"
+ownership = "system_species"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[semantic.stores.conserved_properties]
+nucleon_number = 1.0
+charge_number = 0.0
+[[semantic.stores]]
+id = "electron_energy"
+quantity = "energy_density"
+energy_role = "inventory"
+unit = "J/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 48065.29902, 36048.974265,]
+reference_scale = 50000.0
+region_id = "plasma"
+ownership = "system_electron_energy"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+
+[[semantic.stores]]
+id = "fast_alpha_energy"
+quantity = "energy_density"
+energy_role = "inventory"
+unit = "J/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 0.0, 0.0,]
+reference_scale = 50000.0
+region_id = "plasma"
+ownership = "system_fast_alpha_inventory"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[[semantic.stores]]
+id = "neutron_energy"
+quantity = "energy_density"
+energy_role = "inventory"
+unit = "J/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+initial_value = [ 0.0, 0.0,]
+reference_scale = 50000.0
+region_id = "plasma"
+ownership = "system_neutron_kinetic_inventory"
+thermal = false
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[[semantic.stores]]
+id = "wall_energy"
+quantity = "energy"
+energy_role = "inventory"
+unit = "J"
+shape = "scalar"
+initial_value = 1000.0
+reference_scale = 1000.0
+region_id = "plasma"
+ownership = "lumped_wall"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+
+[[semantic.parameters]]
+id = "electron_density"
+unit = "1/m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+value = [ 2e+20, 1.5e+20,]
+
+[[semantic.parameters]]
+id = "cell_volumes"
+unit = "m^3"
+shape = "cells"
+space = "burn_cells"
+spatial_extents = [ 2,]
+value = [ 1.0, 2.0,]
+
+[[semantic.parameters]]
+id = "wall_transfer_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.2
+
+[[semantic.parameters]]
+id = "wall_cooling_rate"
+unit = "1/s"
+shape = "scalar"
+value = 0.05
+
+[[semantic.conserved_processes]]
+id = "reaction"
+required_closure_category = "local_dt_single_temperature_event_rate"
+conservation_laws = [ "nucleon_number", "charge_number",]
+balance_kind = "reaction"
+[[semantic.conserved_processes.contributions]]
+store = "deuterium"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "tritium"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "helium"
+coefficient = 1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "neutrons"
+coefficient = 1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "electron_energy"
+coefficient = 4.4860945752e-13
+unit = "J"
+
+[[semantic.conserved_processes.contributions]]
+store = "fast_alpha_energy"
+coefficient = 1.1215236438e-13
+unit = "J"
+
+[[semantic.conserved_processes.contributions]]
+store = "neutron_energy"
+coefficient = 2.25906905394e-12
+unit = "J"
+
+
+[semantic.conserved_processes.inputs]
+nD = "store:deuterium"
+nT = "store:tritium"
+Ee = "store:electron_energy"
+ne = "parameter:electron_density"
+[semantic.conserved_processes.release_energy]
+value = 2.8198308758399997e-12
+unit = "J"
+[[semantic.conserved_processes]]
+id = "neutron_wall_transfer"
+balance_kind = "integrated_exchange"
+[[semantic.conserved_processes.contributions]]
+store = "neutron_energy"
+coefficient = -1.0
+unit = "1"
+
+[[semantic.conserved_processes.contributions]]
+store = "wall_energy"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+energy = "store:neutron_energy"
+rate = "parameter:wall_transfer_rate"
+volumes = "parameter:cell_volumes"
+[semantic.conserved_processes.spatial_relation]
+volume_input = "volumes"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$energy", "$rate",]
+unit = "W/m^3"
+shape = "cells"
+[[semantic.conserved_processes]]
+id = "wall_cooling"
+balance_kind = "external_boundary"
+boundary_id = "wall_heat_out"
+[[semantic.conserved_processes.contributions]]
+store = "wall_energy"
+coefficient = -1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+energy = "store:wall_energy"
+rate = "parameter:wall_cooling_rate"
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.expression.nodes.root]
+op = "multiply"
+args = [ "$energy", "$rate",]
+unit = "W"
+shape = "scalar"
+[[semantic.boundaries]]
+id = "wall_heat_out"
+exchange_type = "power"
+external_medium = "declared_coolant"
+category = "heat_output"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[semantic.physical_task]
+scope = "two fixed-volume D-T cells with neutron energy transfer to a lumped wall and cooling"
+energy_boundary = "explicit D-T release, alpha and neutron inventories, lumped wall and coolant heat"
+missing_physics = [ "fixed declared cell volumes and assumed linear neutron thermalization into the wall", "fixed electron background; neutron transport and count exchange are not modeled", "no electromagnetic field, device validation or cycle claim",]
+material_inventories = [ "deuterium", "tritium", "helium", "neutrons",]
+required_material_contributions = [ "reaction:deuterium", "reaction:tritium", "reaction:helium", "reaction:neutrons",]
+required_material_contributions_basis = "actual fixed D-T reaction participant sources"
+
+[semantic.physical_task.cell_volume_measures]
+deuterium = "cell_volumes"
+tritium = "cell_volumes"
+helium = "cell_volumes"
+neutrons = "cell_volumes"
+electron_energy = "cell_volumes"
+fast_alpha_energy = "cell_volumes"
+neutron_energy = "cell_volumes"
+
+[semantic.physical_task.boundary_categories]
+wall_heat_out = "heat"
+
+[semantic.physical_task.absent_boundary_categories]
+electric = "no electric boundary in this declared thermal subsystem"
+mechanical = "no mechanical boundary in this declared fixed-cell subsystem"
+material = "no material boundary in this declared closed material subsystem"
+
+[semantic.physical_task.boundary_uses]
+wall_heat_out = "loss"
+
+[semantic.physical_task.system_energy_contract]
+complete_boundary = true
+scope = "D-T release in two fixed cells, neutron-to-wall exchange and wall cooling"
+release_processes = [ "reaction",]
+required_contributions = [ "reaction:electron_energy", "reaction:fast_alpha_energy", "reaction:neutron_energy", "neutron_wall_transfer:neutron_energy", "neutron_wall_transfer:wall_energy", "wall_cooling:wall_energy",]
+required_contributions_basis = "all actual reaction energy destinations, neutron-wall ends and coolant output"
+
+[semantic.physical_task.system_energy_contract.inventory_owners]
+electron_energy = "bulk electron inventory"
+fast_alpha_energy = "fast alpha inventory"
+neutron_energy = "neutron kinetic inventory"
+wall_energy = "lumped wall inventory"

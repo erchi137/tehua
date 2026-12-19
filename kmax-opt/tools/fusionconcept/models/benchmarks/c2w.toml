@@ -1,0 +1,144 @@
+[case]
+id = "c2w_frc"
+name = "TAE C-2W extended-pulse FRC envelope"
+source = "https://doi.org/10.1088/1741-4326/ad4536"
+model_gaps = ["Shot #143348 provides quiescent density and pressure references. Shot-matched neutral-beam waveform, measured open-shell profile, applied field history and bias settings are unavailable", "Fixed cylindrical midplane metric with representative quiescent core density and an assumed monotone open-shell density tail. The transition from divertor-connected open shells to the vessel-contacting halo is approximate. Wall recycling, ionization, formation, compression and evolving separatrix are omitted", "Static rigid-rotor orbit residence with a representative launch ensemble. Fast-ion pressure remains isotropic. Finite-length orbits, pitch redistribution, prompt wall loss and plasma-field feedback on the residence map are unresolved", "Atomic cold-target CX uses a separate neutral reconstruction. Molecular and excited-state CX, shear, edge bias work and rotation remain unresolved", "Gyro-Bohm closure based on external B is a scale estimate. Field reversal, tilt and rotation require independent magnetic and stability evidence", "Recorded power closure covers the shell kinetic inventory. Upstream electrical load and material energy are unresolved"]
+
+[case.constraint_model_gaps.frc_tilt]
+missing_physics = "The thermal-ion tilt screen omits the response of the energetic beam population, including self-consistent fast-ion orbit redistribution and three-dimensional mode coupling."
+required_validation = "Resolve the n=1 tilt response in a beam-driven three-dimensional kinetic model or with matched mode and energetic-particle diagnostics."
+source = "https://www.osti.gov/servlets/purl/2586639"
+
+[case.constraint_model_gaps.mirror_interchange]
+missing_physics = "The open-field shells lack a shot-matched axial curvature and pressure profile for the flute integral."
+required_validation = "Supply the measured or reconstructed open-field geometry and axial pressure before deciding the interchange constraint."
+source = "https://doi.org/10.1088/1741-4326/ad4536"
+
+[case.constraint_model_gaps."domain:gas_dynamic_end_flow:1"]
+missing_physics = "The open-shell temperature and density support can enter the kinetic end-loss regime. The sonic flux trajectory then represents an extrapolation of the gas-dynamic closure."
+required_validation = "Compare time- and shell-resolved ion pitch scattering and end flux with measured open-field profiles or a validated kinetic transport calculation."
+source = "https://doi.org/10.1088/0741-3335/55/6/063001"
+
+[run]
+shells = 8
+shell_edges_m = [0.0, 0.11875, 0.2375, 0.35625, 0.475, 0.525, 0.575, 0.675, 0.8]
+duration_s = 0.04
+step_s = 0.0004
+max_iterations = 90
+comparison_s = 0.023
+
+[geometry]
+metric = "cylindrical"
+radius_m = 0.8
+closed_radius_m = 0.475
+# Gota et al. 2019 §2.1 distinguishes divertor-connected SOL and a vessel-contacting halo.
+# Represent the low-density outer halo by the outermost shell and its radial wall port.
+axial_exhaust_radius_m = 0.675
+length_m = 3.0
+# Fig. 5 of Gota et al., #143348: the edge magnetic pressure is about 6.1 kPa.
+external_field_T = 0.124
+conserver_radius_m = 0.8
+# Representative confinement mirror ratio, earlier C-2W operation.
+mirror_ratio = 3.25
+reversed_topology = true
+
+[reversal_screen]
+basis = "Single-null midplane reconstruction with a prescribed wall-linked flux estimated from the reference vacuum annulus. The 2.1 m separatrix length is the approximate late-time length in the companion campaign (Gota et al., 2024, Fig. 7), distinct from the modeled thermal cylinder length. The relative intervals are model-form sensitivities of geometry and gradients, not measured errors for the target shot."
+separatrix_length_m = 2.1
+frc_s_over_e_relative_error = [-0.2, 0.2]
+frc_elongation_relative_error = [-0.1, 0.1]
+frc_diamagnetic_speed_relative_error = [-0.5, 0.5]
+rotation_speed_m_s = [0.0, 15000.0]
+rotation_basis = "Gota et al. companion main-ion speed near the excluded-flux radius with applied bias, near zero or below 15 km/s (https://doi.org/10.1088/1741-4326/ac1e5f). This is a conditional envelope, without a rotation profile for #143348."
+
+[reversal_screen.window]
+start_s = 0.0225
+end_s = 0.0235
+basis = "Quiescent comparison near the 23 ms reference, after the beam population has developed. The full 40 ms kinetic ledger and all out-of-window magnetic balance failures are reported independently."
+
+[plasma]
+# Approximate Abel-inverted mean inside the separatrix at 23 ms, Gota et al. Fig. 2.
+closed_mean_density_m3 = 2.65e19
+edge_density_fraction = 0.5
+ion_mass_u = 1.0073
+effective_ion_charge = 1.0
+free_free_zeff = 1.0
+# The temperature endpoints set the initial inventory integrals and the
+# separatrix pressure for the rigid-rotor shape.
+initial_closed_pressure_shape = "rigid_rotor"
+initial_electron_axis_eV = 250.0
+initial_electron_edge_eV = 65.0
+initial_ion_axis_eV = 1000.0
+initial_ion_edge_eV = 100.0
+reservoir_eV = 20.0
+
+[plasma.open_shell_profile]
+source = "https://info.ornl.gov/sites/publications/Files/Pub204167.pdf"
+basis = "No open-shell measurements for the target shot were published. Use a monotone exponential continuation of the core edge toward order 1e17 m^-3 and a 20 eV thermal seed floor at the wall (representative ORNL Appendix A.1 boundary conditions). Density is prescribed and temperatures evolve."
+reference_wall_density_m3 = 1.0e17
+temperature_floor_eV = 20.0
+
+[transport]
+bulk = "open_shell_gas_dynamic"
+outer = "conducting_reservoir"
+# Measured open-line electron energy loss per pair, Gota et al. NF 61 106039.
+electron_end_energy_kTe = 7.0
+ion_end_energy_kTi = 2.5
+
+[beam]
+# Published neutral beam system capability and the separate injected-power envelope point.
+# The model input is of the same scale as the Fig. 4 neutral power scan; the shot values are unavailable.
+system_capability_W = 21e6
+injected_power_W = 10e6
+energy_eV = 15000.0
+slowing_groups = 5
+lowest_group_eV = 3000.0
+mass_u = 1.0073
+charge = 1.0
+deposition_radius_fraction = 0.42
+deposition_width_fraction = 0.5
+initial_inventory_J = 0.0
+reference_inventory_J = 15000.0
+shine_through = 0.15
+
+[beam.injection_spectrum]
+source = "https://escholarship.org/uc/item/5r11w74x"
+basis = "Beam current fractions in §4.3, Eq. 4.14. Used as representative operation input; the target shot spectrum is unavailable."
+energy_eV = [15000.0, 7500.0, 5000.0]
+particle_fraction = [0.80, 0.15, 0.05]
+
+[beam.orbit_residence]
+source = "https://escholarship.org/uc/item/5r11w74x"
+basis = "Player §3.3 cylindrical rigid rotor. Representative nominal 20 cm impact parameter and 57/70 degree injection angles from Gota et al. §3.3. Equal orientation weights and uniform core chord samples are a launch envelope, not a shot-specific ionization distribution."
+impact_parameters_m = [0.20]
+pitch_angles_deg = [57.0, 70.0]
+chord_samples = 48
+radial_quadrature = 96
+
+[beam.atomic_neutral_profile]
+source = "https://info.ornl.gov/sites/publications/Files/Pub204167.pdf"
+basis = "Appendix A.2 Fig. 5b, approximate sum of atomic D and H curves, azimuthally and axially averaged within ±1 m of A plane. This DEGAS2 reconstruction is a separate C-2W operating point."
+radius_m = [0.0, 0.10, 0.20, 0.30, 0.40, 0.50, 0.55, 0.60, 0.65, 0.75, 0.80]
+density_m3 = [5.3e14, 5.6e14, 1.4e15, 1.1e15, 1.1e15, 2.5e15, 4.8e15, 8.0e15, 9.5e15, 8.8e15, 7.0e15]
+
+[reference]
+closed_midplane_kinetic_beta = 0.869
+closed_density_weighted_temperature_sum_eV = 542.0
+# Fig. 2 estimate for #143348 includes open-field/SOL plasma. Cross-scope diagnostic only.
+maximum_shell_kinetic_energy_J = 13000.0
+# Area-weighted midplane pressures digitized from Fig. 5, #143348.
+closed_midplane_thermal_pressure_Pa = 2300.0
+closed_midplane_fast_pressure_Pa = 3000.0
+duration_s = 0.04
+
+[reference_basis]
+maximum_shell_kinetic_energy_J = "Gota et al. Fig. 2, shot #143348. The published reconstruction includes open-field and SOL plasma and estimates the axial component. The shell model represents the central volume, not the full axial domain. This is a diagnostic comparison."
+closed_midplane_thermal_pressure_Pa = "Approximate area mean of the thermal band inside the separatrix in Gota et al. Fig. 5, shot #143348. The published SEQUOIIA reconstruction is for a quiescent phase with no specific time given."
+closed_midplane_fast_pressure_Pa = "Approximate area mean of the fast-ion band inside the separatrix in Gota et al. Fig. 5, shot #143348. This is a reconstructed diagnostic. The shell model treats the fast pressure as isotropic."
+closed_midplane_kinetic_beta = "Ratio of the area-mean thermal plus fast pressure (5.3 kPa) to the nearly uniform total pressure (6.1 kPa) in Gota et al. Fig. 5, shot #143348. The reduced comparison uses the prescribed edge magnetic pressure as the total normal pressure."
+closed_density_weighted_temperature_sum_eV = "About 542 eV from 2.3 kPa / (2.65e19 m^-3 times elementary charge), using the quiescent Fig. 5 thermal pressure and the Fig. 2 mean density near 23 ms for shot #143348. It estimates density-weighted Te+Ti for singly ionized hydrogen; the Fig. 5 time is unspecified."
+duration_s = "Time from discharge initiation to approximate NBI termination in Fig. 2, shot #143348. The model begins with an initialized plasma and omits formation."
+
+[sensitivity]
+scope = "One-at-a-time finite support: published shine-through scan, half/double open-shell decay length and half/double temperature-dependent radial mixing-length transport. The latter is a model-form sensitivity motivated by contrasting SOL and core turbulence in C-2U/C-2W (https://doi.org/10.1088/1741-4326/ab1578), without same-shot diffusivity or shear measurements."
+scenarios = [{shine_delta = -0.05}, {shine_delta = 0.05}, {open_decay = 0.5}, {open_decay = 2.0}, {radial = 0.5}, {radial = 2.0}]

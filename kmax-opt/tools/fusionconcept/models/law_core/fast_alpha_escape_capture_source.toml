@@ -1,0 +1,111 @@
+# Source: Capability C G9 wall slice, alpha_escape_loss and alpha_escape.
+# The exported loss law is nu E_alpha, with the archived nu = 0.1 1/s.
+# The value is an effective sensitivity setting when transferred to another design.
+
+[candidate]
+id = "fast_alpha_escape_capture_source"
+name = "Fixed-cell fast-alpha escape interface"
+format_version = 1
+
+[semantic]
+version = 1
+model_id = "fast_alpha_escape_capture_source"
+[[semantic.regions]]
+id = "plasma"
+owner = "original_g9"
+geometry_kind = "original_three_cells"
+
+[[semantic.stores]]
+region_id = "plasma"
+initial_role = "independent"
+physical_domain = "nonnegative"
+ownership = "original_fast_alpha_inventory"
+spatial_extents = [ 3,]
+space = "part03_periodic3d"
+shape = "cells"
+reference_rate_scale = [ 9563946143.35277, 9740841136.96241, 9919835430.393522,]
+lower_bound = 0.0
+id = "fast_alpha_energy_density"
+unit = "J/m^3"
+thermal = false
+initial_value = [ 0.0, 0.0, 0.0,]
+energy_role = "inventory"
+quantity = "energy_density"
+reference_scale = 49512.298790306704
+
+[[semantic.parameters]]
+shape = "scalar"
+id = "alpha_escape"
+unit = "1/s"
+value = 0.1
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+id = "alpha_escape_loss"
+boundary_id = "fast_alpha_escape"
+[[semantic.conserved_processes.contributions]]
+unit = "1"
+coefficient = -1.0
+store = "fast_alpha_energy_density"
+
+
+[semantic.conserved_processes.expression]
+root = "root"
+[semantic.conserved_processes.inputs]
+inventory = "store:fast_alpha_energy_density"
+frequency = "parameter:alpha_escape"
+[semantic.conserved_processes.expression.nodes.root]
+shape = "cells"
+args = [ "$inventory", "$frequency",]
+unit = "W/m^3"
+op = "multiply"
+[[semantic.mechanism_subgraphs]]
+id = "local_fast_alpha_escape"
+capture_module = "outflow"
+carrier_role = "escaped_fast_alpha_kinetic_energy"
+inventory_role = "system_fast_alpha_inventory"
+source_inventory_role = "original_fast_alpha_inventory"
+basis = "G9 first-order fast-alpha escape loss with its declared rate. Reuse the same alpha inventory role."
+conserved_processes = [ "alpha_escape_loss",]
+parameters = [ "alpha_escape",]
+boundaries = [ "fast_alpha_escape",]
+[[semantic.mechanism_subgraphs.input_ports]]
+process = "alpha_escape_loss"
+port = "inventory"
+role = "escaping_energy_inventory"
+
+[[semantic.mechanism_subgraphs.effect_ports]]
+process = "alpha_escape_loss"
+store = "fast_alpha_energy_density"
+role = "kinetic_energy_outflow"
+
+[[semantic.mechanism_subgraphs.boundary_ports]]
+process = "alpha_escape_loss"
+boundary = "fast_alpha_escape"
+role = "uncollected_escaping_energy"
+
+
+[[semantic.boundaries]]
+sign = 1.0
+side = "system_boundary_exchange"
+id = "fast_alpha_escape"
+exchange_type = "power"
+external_medium = "outside"
+category = "fast_alpha_escape"
+
+[semantic.physical_task]
+scope = "Fixed-cell fast-alpha escape interface"
+energy_boundary = "Fast-alpha kinetic energy leaves the declared cell inventory through a loss port."
+missing_physics = ["The effective escape frequency omits resolved orbit loss and material stopping."]
+
+[semantic.physical_task.cell_volume_measures]
+
+[semantic.physical_task.system_energy_contract]
+required_contributions = [ "alpha_escape_loss:fast_alpha_energy_density",]
+required_contributions_basis = "The declared signed contribution at each active interface."
+
+[semantic.physical_task.boundary_uses]
+fast_alpha_escape = "loss"
+
+[semantic.physical_task.boundary_categories]
+fast_alpha_escape = "heat"

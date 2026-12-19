@@ -1,0 +1,1462 @@
+[candidate]
+id = "gdt_electron_core_180"
+name = "GDT r < 7 cm reduced-field electron-only thermal subsystem during the early ECRH window"
+format_version = 1
+
+[semantic]
+version = 1
+model_id = "gdt_electron_core_180"
+[[semantic.regions]]
+id = "electron_core"
+geometry_kind = "lumped electron inventory in an open flux tube"
+owner = "declared_system"
+
+[[semantic.stores]]
+id = "electron_internal_energy"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 41.952771831334424
+reference_scale = 41.952771831334424
+reference_rate_scale = 200000.0
+region_id = "electron_core"
+ownership = "core_electron_thermal_inventory"
+energy_role = "inventory"
+thermal = false
+physical_domain = "positive"
+initial_role = "independent"
+
+[[semantic.parameters]]
+id = "core_nbi_deposition_power"
+unit = "W"
+value = 20000.0
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "core_microwave_deposition_power"
+unit = "W"
+value = 210000.0
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "zero_energy"
+unit = "J"
+value = 0.0
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "initial_axial_slope"
+unit = "1/s"
+value = 317.81769717000435
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_1"
+unit = "J"
+value = 4.661419092370491
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_1"
+unit = "1/s"
+value = 263.2888010600021
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_2"
+unit = "J"
+value = 9.322838184740982
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_2"
+unit = "1/s"
+value = 171.39850349894346
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_3"
+unit = "J"
+value = 13.984257277111475
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_3"
+unit = "1/s"
+value = 138.60737850212433
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_4"
+unit = "J"
+value = 18.645676369481965
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_4"
+unit = "1/s"
+value = 119.65591903175277
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_5"
+unit = "J"
+value = 23.307095461852455
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_5"
+unit = "1/s"
+value = 106.86895987168714
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_6"
+unit = "J"
+value = 27.96851455422295
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_6"
+unit = "1/s"
+value = 97.4817278775879
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_7"
+unit = "J"
+value = 32.629933646593436
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_7"
+unit = "1/s"
+value = 90.208453418506
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_8"
+unit = "J"
+value = 37.29135273896393
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_8"
+unit = "1/s"
+value = 84.35681995942355
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_9"
+unit = "J"
+value = 41.952771831334424
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_9"
+unit = "1/s"
+value = 79.51595368849189
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_10"
+unit = "J"
+value = 46.61419092370491
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_10"
+unit = "1/s"
+value = 75.42433397755599
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_11"
+unit = "J"
+value = 51.275610016075404
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_11"
+unit = "1/s"
+value = 71.90644325088465
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_12"
+unit = "J"
+value = 55.9370291084459
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_12"
+unit = "1/s"
+value = 68.839475813734
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_13"
+unit = "J"
+value = 60.598448200816385
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_13"
+unit = "1/s"
+value = 66.13456841774814
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_14"
+unit = "J"
+value = 65.25986729318687
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_14"
+unit = "1/s"
+value = 63.72560881201298
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_15"
+unit = "J"
+value = 69.92128638555737
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_15"
+unit = "1/s"
+value = 61.56225048853071
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_16"
+unit = "J"
+value = 74.58270547792786
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_16"
+unit = "1/s"
+value = 59.605383363146984
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_17"
+unit = "J"
+value = 79.24412457029835
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_17"
+unit = "1/s"
+value = 57.82410051574152
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_18"
+unit = "J"
+value = 83.90554366266885
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_18"
+unit = "1/s"
+value = 56.1936097062046
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_19"
+unit = "J"
+value = 88.56696275503933
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_19"
+unit = "1/s"
+value = 54.693760334434955
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_20"
+unit = "J"
+value = 93.22838184740982
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_20"
+unit = "1/s"
+value = 53.30798229863785
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_21"
+unit = "J"
+value = 97.88980093978032
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_21"
+unit = "1/s"
+value = 52.0225071563309
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_22"
+unit = "J"
+value = 102.55122003215081
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_22"
+unit = "1/s"
+value = 50.82578688791
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_23"
+unit = "J"
+value = 107.2126391245213
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_23"
+unit = "1/s"
+value = 49.7080536026765
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_24"
+unit = "J"
+value = 111.8740582168918
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_24"
+unit = "1/s"
+value = 48.66098148747233
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_25"
+unit = "J"
+value = 116.53547730926228
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_25"
+unit = "1/s"
+value = 47.67742406724301
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_26"
+unit = "J"
+value = 121.19689640163277
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_26"
+unit = "1/s"
+value = 46.75120771381762
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_27"
+unit = "J"
+value = 125.85831549400326
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_27"
+unit = "1/s"
+value = 45.87696770126968
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_28"
+unit = "J"
+value = 130.51973458637374
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_28"
+unit = "1/s"
+value = 45.05001681903832
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_29"
+unit = "J"
+value = 135.18115367874424
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_29"
+unit = "1/s"
+value = 44.26623916551853
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_30"
+unit = "J"
+value = 139.84257277111473
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_30"
+unit = "1/s"
+value = 43.52200360988218
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_31"
+unit = "J"
+value = 144.50399186348523
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_31"
+unit = "1/s"
+value = 42.81409275688793
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_32"
+unit = "J"
+value = 149.16541095585572
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_32"
+unit = "1/s"
+value = 42.13964423500056
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_33"
+unit = "J"
+value = 153.8268300482262
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_33"
+unit = "1/s"
+value = 41.49610185834126
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_34"
+unit = "J"
+value = 158.4882491405967
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_34"
+unit = "1/s"
+value = 40.881174757881126
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_35"
+unit = "J"
+value = 163.1496682329672
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_35"
+unit = "1/s"
+value = 40.29280298865251
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_36"
+unit = "J"
+value = 167.8110873253377
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_36"
+unit = "1/s"
+value = 39.72912843462973
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_energy_knot_37"
+unit = "J"
+value = 172.4725064177082
+shape = "scalar"
+
+[[semantic.parameters]]
+id = "axial_slope_change_37"
+unit = "1/s"
+value = 39.188470072550444
+shape = "scalar"
+
+[[semantic.conserved_processes]]
+id = "core_nbi_deposition_transfer"
+balance_kind = "external_boundary"
+boundary_id = "core_nbi_deposition"
+[[semantic.conserved_processes.contributions]]
+store = "electron_internal_energy"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+drive = "parameter:core_nbi_deposition_power"
+[semantic.conserved_processes.expression]
+root = "value"
+[semantic.conserved_processes.expression.nodes.value]
+op = "scale"
+args = [ "$drive",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "core_microwave_deposition_transfer"
+balance_kind = "external_boundary"
+boundary_id = "core_microwave_deposition"
+[[semantic.conserved_processes.contributions]]
+store = "electron_internal_energy"
+coefficient = 1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+drive = "parameter:core_microwave_deposition_power"
+[semantic.conserved_processes.expression]
+root = "value"
+[semantic.conserved_processes.expression.nodes.value]
+op = "scale"
+args = [ "$drive",]
+unit = "W"
+shape = "scalar"
+[[semantic.conserved_processes]]
+id = "axial_exhaust_transfer"
+balance_kind = "external_boundary"
+boundary_id = "axial_exhaust"
+[[semantic.conserved_processes.contributions]]
+store = "electron_internal_energy"
+coefficient = -1.0
+unit = "1"
+
+
+[semantic.conserved_processes.inputs]
+energy = "store:electron_internal_energy"
+zero = "parameter:zero_energy"
+initial_slope = "parameter:initial_axial_slope"
+knot_1 = "parameter:axial_energy_knot_1"
+slope_1 = "parameter:axial_slope_change_1"
+knot_2 = "parameter:axial_energy_knot_2"
+slope_2 = "parameter:axial_slope_change_2"
+knot_3 = "parameter:axial_energy_knot_3"
+slope_3 = "parameter:axial_slope_change_3"
+knot_4 = "parameter:axial_energy_knot_4"
+slope_4 = "parameter:axial_slope_change_4"
+knot_5 = "parameter:axial_energy_knot_5"
+slope_5 = "parameter:axial_slope_change_5"
+knot_6 = "parameter:axial_energy_knot_6"
+slope_6 = "parameter:axial_slope_change_6"
+knot_7 = "parameter:axial_energy_knot_7"
+slope_7 = "parameter:axial_slope_change_7"
+knot_8 = "parameter:axial_energy_knot_8"
+slope_8 = "parameter:axial_slope_change_8"
+knot_9 = "parameter:axial_energy_knot_9"
+slope_9 = "parameter:axial_slope_change_9"
+knot_10 = "parameter:axial_energy_knot_10"
+slope_10 = "parameter:axial_slope_change_10"
+knot_11 = "parameter:axial_energy_knot_11"
+slope_11 = "parameter:axial_slope_change_11"
+knot_12 = "parameter:axial_energy_knot_12"
+slope_12 = "parameter:axial_slope_change_12"
+knot_13 = "parameter:axial_energy_knot_13"
+slope_13 = "parameter:axial_slope_change_13"
+knot_14 = "parameter:axial_energy_knot_14"
+slope_14 = "parameter:axial_slope_change_14"
+knot_15 = "parameter:axial_energy_knot_15"
+slope_15 = "parameter:axial_slope_change_15"
+knot_16 = "parameter:axial_energy_knot_16"
+slope_16 = "parameter:axial_slope_change_16"
+knot_17 = "parameter:axial_energy_knot_17"
+slope_17 = "parameter:axial_slope_change_17"
+knot_18 = "parameter:axial_energy_knot_18"
+slope_18 = "parameter:axial_slope_change_18"
+knot_19 = "parameter:axial_energy_knot_19"
+slope_19 = "parameter:axial_slope_change_19"
+knot_20 = "parameter:axial_energy_knot_20"
+slope_20 = "parameter:axial_slope_change_20"
+knot_21 = "parameter:axial_energy_knot_21"
+slope_21 = "parameter:axial_slope_change_21"
+knot_22 = "parameter:axial_energy_knot_22"
+slope_22 = "parameter:axial_slope_change_22"
+knot_23 = "parameter:axial_energy_knot_23"
+slope_23 = "parameter:axial_slope_change_23"
+knot_24 = "parameter:axial_energy_knot_24"
+slope_24 = "parameter:axial_slope_change_24"
+knot_25 = "parameter:axial_energy_knot_25"
+slope_25 = "parameter:axial_slope_change_25"
+knot_26 = "parameter:axial_energy_knot_26"
+slope_26 = "parameter:axial_slope_change_26"
+knot_27 = "parameter:axial_energy_knot_27"
+slope_27 = "parameter:axial_slope_change_27"
+knot_28 = "parameter:axial_energy_knot_28"
+slope_28 = "parameter:axial_slope_change_28"
+knot_29 = "parameter:axial_energy_knot_29"
+slope_29 = "parameter:axial_slope_change_29"
+knot_30 = "parameter:axial_energy_knot_30"
+slope_30 = "parameter:axial_slope_change_30"
+knot_31 = "parameter:axial_energy_knot_31"
+slope_31 = "parameter:axial_slope_change_31"
+knot_32 = "parameter:axial_energy_knot_32"
+slope_32 = "parameter:axial_slope_change_32"
+knot_33 = "parameter:axial_energy_knot_33"
+slope_33 = "parameter:axial_slope_change_33"
+knot_34 = "parameter:axial_energy_knot_34"
+slope_34 = "parameter:axial_slope_change_34"
+knot_35 = "parameter:axial_energy_knot_35"
+slope_35 = "parameter:axial_slope_change_35"
+knot_36 = "parameter:axial_energy_knot_36"
+slope_36 = "parameter:axial_slope_change_36"
+knot_37 = "parameter:axial_energy_knot_37"
+slope_37 = "parameter:axial_slope_change_37"
+[semantic.conserved_processes.expression]
+root = "total_37"
+[semantic.conserved_processes.expression.nodes.first]
+op = "multiply"
+args = [ "$energy", "$initial_slope",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_1]
+op = "subtract"
+args = [ "$energy", "$knot_1",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_1]
+op = "maximum"
+args = [ "excess_1", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_1]
+op = "multiply"
+args = [ "positive_1", "$slope_1",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_1]
+op = "add"
+args = [ "first", "increment_1",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_2]
+op = "subtract"
+args = [ "$energy", "$knot_2",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_2]
+op = "maximum"
+args = [ "excess_2", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_2]
+op = "multiply"
+args = [ "positive_2", "$slope_2",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_2]
+op = "add"
+args = [ "total_1", "increment_2",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_3]
+op = "subtract"
+args = [ "$energy", "$knot_3",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_3]
+op = "maximum"
+args = [ "excess_3", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_3]
+op = "multiply"
+args = [ "positive_3", "$slope_3",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_3]
+op = "add"
+args = [ "total_2", "increment_3",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_4]
+op = "subtract"
+args = [ "$energy", "$knot_4",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_4]
+op = "maximum"
+args = [ "excess_4", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_4]
+op = "multiply"
+args = [ "positive_4", "$slope_4",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_4]
+op = "add"
+args = [ "total_3", "increment_4",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_5]
+op = "subtract"
+args = [ "$energy", "$knot_5",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_5]
+op = "maximum"
+args = [ "excess_5", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_5]
+op = "multiply"
+args = [ "positive_5", "$slope_5",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_5]
+op = "add"
+args = [ "total_4", "increment_5",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_6]
+op = "subtract"
+args = [ "$energy", "$knot_6",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_6]
+op = "maximum"
+args = [ "excess_6", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_6]
+op = "multiply"
+args = [ "positive_6", "$slope_6",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_6]
+op = "add"
+args = [ "total_5", "increment_6",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_7]
+op = "subtract"
+args = [ "$energy", "$knot_7",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_7]
+op = "maximum"
+args = [ "excess_7", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_7]
+op = "multiply"
+args = [ "positive_7", "$slope_7",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_7]
+op = "add"
+args = [ "total_6", "increment_7",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_8]
+op = "subtract"
+args = [ "$energy", "$knot_8",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_8]
+op = "maximum"
+args = [ "excess_8", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_8]
+op = "multiply"
+args = [ "positive_8", "$slope_8",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_8]
+op = "add"
+args = [ "total_7", "increment_8",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_9]
+op = "subtract"
+args = [ "$energy", "$knot_9",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_9]
+op = "maximum"
+args = [ "excess_9", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_9]
+op = "multiply"
+args = [ "positive_9", "$slope_9",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_9]
+op = "add"
+args = [ "total_8", "increment_9",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_10]
+op = "subtract"
+args = [ "$energy", "$knot_10",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_10]
+op = "maximum"
+args = [ "excess_10", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_10]
+op = "multiply"
+args = [ "positive_10", "$slope_10",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_10]
+op = "add"
+args = [ "total_9", "increment_10",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_11]
+op = "subtract"
+args = [ "$energy", "$knot_11",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_11]
+op = "maximum"
+args = [ "excess_11", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_11]
+op = "multiply"
+args = [ "positive_11", "$slope_11",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_11]
+op = "add"
+args = [ "total_10", "increment_11",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_12]
+op = "subtract"
+args = [ "$energy", "$knot_12",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_12]
+op = "maximum"
+args = [ "excess_12", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_12]
+op = "multiply"
+args = [ "positive_12", "$slope_12",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_12]
+op = "add"
+args = [ "total_11", "increment_12",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_13]
+op = "subtract"
+args = [ "$energy", "$knot_13",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_13]
+op = "maximum"
+args = [ "excess_13", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_13]
+op = "multiply"
+args = [ "positive_13", "$slope_13",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_13]
+op = "add"
+args = [ "total_12", "increment_13",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_14]
+op = "subtract"
+args = [ "$energy", "$knot_14",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_14]
+op = "maximum"
+args = [ "excess_14", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_14]
+op = "multiply"
+args = [ "positive_14", "$slope_14",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_14]
+op = "add"
+args = [ "total_13", "increment_14",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_15]
+op = "subtract"
+args = [ "$energy", "$knot_15",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_15]
+op = "maximum"
+args = [ "excess_15", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_15]
+op = "multiply"
+args = [ "positive_15", "$slope_15",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_15]
+op = "add"
+args = [ "total_14", "increment_15",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_16]
+op = "subtract"
+args = [ "$energy", "$knot_16",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_16]
+op = "maximum"
+args = [ "excess_16", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_16]
+op = "multiply"
+args = [ "positive_16", "$slope_16",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_16]
+op = "add"
+args = [ "total_15", "increment_16",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_17]
+op = "subtract"
+args = [ "$energy", "$knot_17",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_17]
+op = "maximum"
+args = [ "excess_17", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_17]
+op = "multiply"
+args = [ "positive_17", "$slope_17",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_17]
+op = "add"
+args = [ "total_16", "increment_17",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_18]
+op = "subtract"
+args = [ "$energy", "$knot_18",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_18]
+op = "maximum"
+args = [ "excess_18", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_18]
+op = "multiply"
+args = [ "positive_18", "$slope_18",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_18]
+op = "add"
+args = [ "total_17", "increment_18",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_19]
+op = "subtract"
+args = [ "$energy", "$knot_19",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_19]
+op = "maximum"
+args = [ "excess_19", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_19]
+op = "multiply"
+args = [ "positive_19", "$slope_19",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_19]
+op = "add"
+args = [ "total_18", "increment_19",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_20]
+op = "subtract"
+args = [ "$energy", "$knot_20",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_20]
+op = "maximum"
+args = [ "excess_20", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_20]
+op = "multiply"
+args = [ "positive_20", "$slope_20",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_20]
+op = "add"
+args = [ "total_19", "increment_20",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_21]
+op = "subtract"
+args = [ "$energy", "$knot_21",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_21]
+op = "maximum"
+args = [ "excess_21", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_21]
+op = "multiply"
+args = [ "positive_21", "$slope_21",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_21]
+op = "add"
+args = [ "total_20", "increment_21",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_22]
+op = "subtract"
+args = [ "$energy", "$knot_22",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_22]
+op = "maximum"
+args = [ "excess_22", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_22]
+op = "multiply"
+args = [ "positive_22", "$slope_22",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_22]
+op = "add"
+args = [ "total_21", "increment_22",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_23]
+op = "subtract"
+args = [ "$energy", "$knot_23",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_23]
+op = "maximum"
+args = [ "excess_23", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_23]
+op = "multiply"
+args = [ "positive_23", "$slope_23",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_23]
+op = "add"
+args = [ "total_22", "increment_23",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_24]
+op = "subtract"
+args = [ "$energy", "$knot_24",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_24]
+op = "maximum"
+args = [ "excess_24", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_24]
+op = "multiply"
+args = [ "positive_24", "$slope_24",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_24]
+op = "add"
+args = [ "total_23", "increment_24",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_25]
+op = "subtract"
+args = [ "$energy", "$knot_25",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_25]
+op = "maximum"
+args = [ "excess_25", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_25]
+op = "multiply"
+args = [ "positive_25", "$slope_25",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_25]
+op = "add"
+args = [ "total_24", "increment_25",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_26]
+op = "subtract"
+args = [ "$energy", "$knot_26",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_26]
+op = "maximum"
+args = [ "excess_26", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_26]
+op = "multiply"
+args = [ "positive_26", "$slope_26",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_26]
+op = "add"
+args = [ "total_25", "increment_26",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_27]
+op = "subtract"
+args = [ "$energy", "$knot_27",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_27]
+op = "maximum"
+args = [ "excess_27", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_27]
+op = "multiply"
+args = [ "positive_27", "$slope_27",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_27]
+op = "add"
+args = [ "total_26", "increment_27",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_28]
+op = "subtract"
+args = [ "$energy", "$knot_28",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_28]
+op = "maximum"
+args = [ "excess_28", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_28]
+op = "multiply"
+args = [ "positive_28", "$slope_28",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_28]
+op = "add"
+args = [ "total_27", "increment_28",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_29]
+op = "subtract"
+args = [ "$energy", "$knot_29",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_29]
+op = "maximum"
+args = [ "excess_29", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_29]
+op = "multiply"
+args = [ "positive_29", "$slope_29",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_29]
+op = "add"
+args = [ "total_28", "increment_29",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_30]
+op = "subtract"
+args = [ "$energy", "$knot_30",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_30]
+op = "maximum"
+args = [ "excess_30", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_30]
+op = "multiply"
+args = [ "positive_30", "$slope_30",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_30]
+op = "add"
+args = [ "total_29", "increment_30",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_31]
+op = "subtract"
+args = [ "$energy", "$knot_31",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_31]
+op = "maximum"
+args = [ "excess_31", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_31]
+op = "multiply"
+args = [ "positive_31", "$slope_31",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_31]
+op = "add"
+args = [ "total_30", "increment_31",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_32]
+op = "subtract"
+args = [ "$energy", "$knot_32",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_32]
+op = "maximum"
+args = [ "excess_32", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_32]
+op = "multiply"
+args = [ "positive_32", "$slope_32",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_32]
+op = "add"
+args = [ "total_31", "increment_32",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_33]
+op = "subtract"
+args = [ "$energy", "$knot_33",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_33]
+op = "maximum"
+args = [ "excess_33", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_33]
+op = "multiply"
+args = [ "positive_33", "$slope_33",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_33]
+op = "add"
+args = [ "total_32", "increment_33",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_34]
+op = "subtract"
+args = [ "$energy", "$knot_34",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_34]
+op = "maximum"
+args = [ "excess_34", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_34]
+op = "multiply"
+args = [ "positive_34", "$slope_34",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_34]
+op = "add"
+args = [ "total_33", "increment_34",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_35]
+op = "subtract"
+args = [ "$energy", "$knot_35",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_35]
+op = "maximum"
+args = [ "excess_35", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_35]
+op = "multiply"
+args = [ "positive_35", "$slope_35",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_35]
+op = "add"
+args = [ "total_34", "increment_35",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_36]
+op = "subtract"
+args = [ "$energy", "$knot_36",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_36]
+op = "maximum"
+args = [ "excess_36", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_36]
+op = "multiply"
+args = [ "positive_36", "$slope_36",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_36]
+op = "add"
+args = [ "total_35", "increment_36",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.excess_37]
+op = "subtract"
+args = [ "$energy", "$knot_37",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.positive_37]
+op = "maximum"
+args = [ "excess_37", "$zero",]
+unit = "J"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.increment_37]
+op = "multiply"
+args = [ "positive_37", "$slope_37",]
+unit = "W"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.total_37]
+op = "add"
+args = [ "total_36", "increment_37",]
+unit = "W"
+shape = "scalar"
+[[semantic.boundaries]]
+id = "core_nbi_deposition"
+exchange_type = "power"
+external_medium = "open-mirror electron core surroundings"
+category = "deposited_power"
+side = "system_boundary_exchange"
+sign = -1.0
+
+[[semantic.boundaries]]
+id = "core_microwave_deposition"
+exchange_type = "power"
+external_medium = "open-mirror electron core surroundings"
+category = "deposited_power"
+side = "system_boundary_exchange"
+sign = -1.0
+
+[[semantic.boundaries]]
+id = "axial_exhaust"
+exchange_type = "power"
+external_medium = "open-mirror electron core surroundings"
+category = "heat_output"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[[semantic.constraints]]
+id = "axial_fit_energy_domain"
+name = "axial_fit_energy_domain"
+process_id = "electron_internal_energy"
+diagnostic = "value"
+unit = "J"
+comparison = "<="
+threshold = 177.13392551007865
+required = true
+aggregation = "maximum"
+threshold_basis = "piecewise-linear surrogate ceiling at 760 eV; solver domain check"
+
+[semantic.physical_task]
+scope = "GDT r < 7 cm reduced-field electron-only thermal subsystem during the early ECRH window"
+energy_boundary = "core electron deposition and parallel energy escape"
+missing_physics = [ "uniform cylindrical heat capacity and fixed on-axis density, calibrated axial loss normalization", "fast-ion inventory, feedback of electron heating on power deposition, particle flow and bias energy", "peripheral energy, radiative losses, instability and D-D fusion outside this subsystem", "Deposited powers in the figure 7 comparison were reconstructed using the measured profiles; the endpoint comparison is conditioned on those reconstructed powers.", "Channel-off controls are sensitivity experiments on deposited electron heat. Other deposition, density and axial-loss closure are frozen. They are not observed separate discharges.",]
+required_engineering_constraints = [ "axial_fit_energy_domain",]
+required_objectives = [ "transient_electron_heating", "conditional_heat_budget",]
+diagnostic_objective = "transient_electron_heating"
+controlled_deposition_boundaries = [ "core_microwave_deposition", "core_nbi_deposition",]
+origin_reference = "https://doi.org/10.1088/0029-5515/55/5/053009"
+diagnostic_window_s = 0.00055
+diagnostic_heat_capacity_J_per_eV = 0.23307095461852456
+[[semantic.physical_task.objectives]]
+id = "transient_electron_heating"
+metric = "final_inventory"
+unit = "J"
+comparison = ">="
+threshold = 41.952771831334424
+required = true
+threshold_basis = "net heating after the observed rise in coupled power"
+
+[[semantic.physical_task.objectives]]
+id = "conditional_heat_budget"
+metric = "inventory_adjusted_useful_net"
+unit = "J"
+comparison = ">="
+threshold = -126.5
+required = true
+threshold_basis = "Finite-window external core energy budget is the nominal reconstructed 230 kW times 0.55 ms. Count any depletion of the initial electron inventory as additional expenditure."
+
+[semantic.physical_task.boundary_categories]
+core_nbi_deposition = "heat"
+core_microwave_deposition = "heat"
+axial_exhaust = "heat"
+
+[semantic.physical_task.boundary_uses]
+core_nbi_deposition = "input"
+core_microwave_deposition = "input"
+axial_exhaust = "loss"
+
+[semantic.physical_task.absent_boundary_categories]
+material = "no material state evolved in the electron subsystem"
+electric = "meter at thermal deposition"
+mechanical = "only electron heat balance evaluated"
+
+[semantic.physical_task.stability_evaluation]
+window = true
+equilibrium = false
+
+[semantic.physical_task.system_energy_contract]
+complete_boundary = true
+scope = "GDT r < 7 cm reduced-field electron-only thermal subsystem during the early ECRH window"
+release_processes = []
+required_contributions = [ "core_nbi_deposition_transfer:electron_internal_energy", "core_microwave_deposition_transfer:electron_internal_energy", "axial_exhaust_transfer:electron_internal_energy",]
+required_contributions_basis = "two explicit core heating terms and axial electron heat loss"
+
+[semantic.physical_task.system_energy_contract.inventory_owners]
+electron_internal_energy = "electron thermal energy in the assumed core volume"

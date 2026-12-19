@@ -1,0 +1,6 @@
+schema = 1
+
+[cards]
+closed_surface_gyro_bohm = "d88d5b486eadf3a882488689b6026fad79db8398248e25b04915f09f32e3f8dc"
+sol_upstream_warm_sheath_temperature = "3ed143d56ca893153448f5d65b569d8d67fbef82505f0c046eaa2fe4cd86c2e0"
+toroidal_ring_wall_load = "5b1b2657be84b39a3de3d81818177114f1bc51f58cb0108c0a588704cb66a64f"

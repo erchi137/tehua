@@ -1,0 +1,203 @@
+[candidate]
+id = "lumped_contact_bench"
+name = "Thermal coupon mounting bench"
+format_version = 1
+
+[semantic]
+version = 1
+model_id = "lumped_contact_bench"
+mechanism_conditions = ["homogeneous_coupon_stock", "identical_dry_mounts"]
+
+[[semantic.regions]]
+id = "bench"
+geometry_kind = "lumped"
+owner = "calorimeter"
+
+[[semantic.stores]]
+id = "hot_plate"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 390.0
+reference_scale = 390.0
+region_id = "bench"
+ownership = "heated plate"
+thermal = true
+heat_capacity = 1.0
+temperature_domain_K = [250.0, 450.0]
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "inventory"
+
+[[semantic.stores]]
+id = "cold_plate"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 300.0
+reference_scale = 300.0
+region_id = "bench"
+ownership = "receiving plate"
+thermal = true
+heat_capacity = 1.0
+temperature_domain_K = [250.0, 450.0]
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "inventory"
+
+[[semantic.stores]]
+id = "coupon_stock"
+quantity = "energy"
+unit = "J"
+shape = "scalar"
+initial_value = 700.0
+reference_scale = 700.0
+region_id = "bench"
+ownership = "coupon magazine"
+thermal = true
+heat_capacity = 2.0
+temperature_domain_K = [250.0, 450.0]
+physical_domain = "positive"
+initial_role = "independent"
+energy_role = "inventory"
+
+[[semantic.parameters]]
+id = "heater_power"
+unit = "W"
+shape = "scalar"
+value = 2.0
+
+[[semantic.parameters]]
+id = "takeoff_power"
+unit = "W"
+shape = "scalar"
+value = 0.5
+
+[[semantic.parameters]]
+id = "joint_conductance"
+unit = "W/K"
+shape = "scalar"
+value = 0.02
+
+[[semantic.conserved_processes]]
+id = "metered_heater"
+balance_kind = "external_boundary"
+boundary_id = "electric_input"
+contributions = [{store = "hot_plate", coefficient = 1.0, unit = "1"}]
+inputs = {p = "parameter:heater_power"}
+expression = {root = "power", nodes = {power = {op = "scale", args = ["$p"], unit = "W", shape = "scalar"}}}
+
+[[semantic.conserved_processes]]
+id = "magazine_heat_takeoff"
+balance_kind = "external_boundary"
+boundary_id = "heat_output"
+contributions = [{store = "coupon_stock", coefficient = -1.0, unit = "1"}]
+inputs = {p = "parameter:takeoff_power"}
+expression = {root = "power", nodes = {power = {op = "scale", args = ["$p"], unit = "W", shape = "scalar"}}}
+
+[[semantic.conserved_processes]]
+id = "dry_joint"
+balance_kind = "internal_exchange"
+contributions = [
+    {store = "cold_plate", coefficient = 1.0, unit = "1"},
+    {store = "hot_plate", coefficient = -1.0, unit = "1"},
+]
+inputs = {body_temperature = "temperature:cold_plate", surroundings_temperature = "temperature:hot_plate", conductance = "parameter:joint_conductance"}
+[semantic.conserved_processes.expression]
+root = "power"
+[semantic.conserved_processes.expression.nodes.delta_T]
+op = "subtract"
+args = ["$surroundings_temperature", "$body_temperature"]
+unit = "K"
+shape = "scalar"
+[semantic.conserved_processes.expression.nodes.power]
+op = "multiply"
+args = ["$conductance", "delta_T"]
+unit = "W"
+shape = "scalar"
+
+[[semantic.boundaries]]
+id = "electric_input"
+exchange_type = "power"
+external_medium = "ideal metered power supply"
+category = "external_input"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[[semantic.boundaries]]
+id = "heat_output"
+exchange_type = "power"
+external_medium = "metered constant thermal load on the magazine"
+category = "heat_output"
+side = "system_boundary_exchange"
+sign = 1.0
+
+[[semantic.constraints]]
+id = "plate_energy_limit"
+name = "Heated plate energy limit"
+process_id = "hot_plate"
+diagnostic = "value"
+unit = "J"
+comparison = "<="
+threshold = 425.0
+required = true
+threshold_basis = "Bench operating limit for the 1 J/K heated plate at 425 K."
+
+[[semantic.component_catalog]]
+id = "unmounted_coupon"
+family = "lumped_thermal_body"
+stock_store = "coupon_stock"
+stock_divisible = true
+unit_capacity_J_per_K = 0.25
+max_units = 2
+contact_process = "dry_joint"
+contact_rating = "per_contact"
+attachment_stores = ["hot_plate", "cold_plate"]
+basis = "Two removable coupons are cut from the homogeneous magazine. Each coupon carries its share of the magazine's initial energy and heat capacity at separation. The magazine housing retains the metered heat takeoff."
+contact_basis = "Both plates have spare clamping faces with the same area and contact construction as the existing dry joint. Each coupon can be mounted to either plate or to both. Unattached faces are ideal insulated surfaces."
+required_conditions = ["homogeneous_coupon_stock", "identical_dry_mounts"]
+
+[semantic.physical_task]
+scope = "Finite transient of two clamped plates and one homogeneous material magazine."
+energy_boundary = "Metered electric heating and heat taken from the magazine housing."
+missing_physics = ["Prescribed constant contact conductance and heat capacities.", "Contact pressure, surface radiation and temperature gradients inside each body are excluded."]
+required_engineering_constraints = ["plate_energy_limit"]
+required_objectives = ["inventory_adjusted_net"]
+
+[[semantic.physical_task.objectives]]
+id = "inventory_adjusted_net"
+metric = "inventory_adjusted_useful_net"
+unit = "J"
+comparison = ">="
+threshold = 0.0
+required = true
+absolute_resolution = 1e-8
+threshold_basis = "Zero inventory-adjusted useful net energy over the declared bench window."
+
+[semantic.physical_task.boundary_categories]
+electric_input = "electric"
+heat_output = "heat"
+[semantic.physical_task.absent_boundary_categories]
+mechanical = "Rigid stationary bench."
+material = "The complete coupon magazine is included in the energy boundary."
+[semantic.physical_task.boundary_uses]
+electric_input = "input"
+heat_output = "useful_output"
+[semantic.physical_task.stability_evaluation]
+window = true
+equilibrium = false
+[semantic.physical_task.system_energy_contract]
+complete_boundary = true
+scope = "The energy stores include both plates and all available magazine material."
+release_processes = []
+required_contributions = ["metered_heater:hot_plate", "magazine_heat_takeoff:coupon_stock", "dry_joint:hot_plate", "dry_joint:cold_plate"]
+required_contributions_basis = "Complete supply, external heat takeoff and paired contact powers."
+[[semantic.physical_task.system_energy_contract.gains]]
+id = "useful_heat_per_electric_input"
+meaning = "Heat drawn at the magazine divided by metered electrical energy supplied in the same window."
+numerator_boundaries = ["heat_output"]
+denominator_boundaries = ["electric_input"]
+[semantic.physical_task.system_energy_contract.inventory_owners]
+hot_plate = "heated plate"
+cold_plate = "receiving plate"
+coupon_stock = "coupon magazine"

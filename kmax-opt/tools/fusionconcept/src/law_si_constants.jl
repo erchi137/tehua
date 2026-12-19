@@ -1,0 +1,12 @@
+# Exact SI definitions and the shared CODATA mass and vacuum constants.
+const SI_ELEMENTARY_CHARGE_C = 1.602176634e-19
+const SI_BOLTZMANN_J_K = 1.380649e-23
+const SI_LIGHT_SPEED_M_S = 299792458.0
+const SI_ELECTRON_MASS_KG = 9.1093837139e-31
+const SI_PROTON_MASS_KG = 1.67262192595e-27
+const SI_ATOMIC_MASS_KG = 1.66053906660e-27
+const SI_REDUCED_PLANCK_J_S = 1.054571817e-34
+const SI_STEFAN_BOLTZMANN_W_M2_K4 = 5.670374419e-8
+# Retain the reference permeability used by the electromagnetic model.
+const SI_VACUUM_PERMEABILITY_H_M = 4e-7 * π
+const SI_VACUUM_PERMITTIVITY_F_M = inv(SI_VACUUM_PERMEABILITY_H_M * SI_LIGHT_SPEED_M_S^2)
