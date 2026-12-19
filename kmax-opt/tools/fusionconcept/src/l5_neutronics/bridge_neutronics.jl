@@ -53,8 +53,8 @@ particular a zero observed score has no qualified rare-event bound. This
 mapping audit is therefore not a full neutronics or reactor certification.
 """
 function mapped_transport_response(g,shell_geometry,magnet,surfaces,transport_geometry,
-    results,materials;region_roles,receiver_area_m2,winding_regions,
-    initial_nuclear_mass_energy_J,sampling_sigma=3.,aggregate_reactions=Dict(),bounded_inclusive=false)
+    results,materials;region_roles,receiver_area_m2,winding_regions,breeding_observable=:tritons,tritium_origins=nothing,
+    initial_nuclear_mass_energy_J,sampling_sigma=3.,aggregate_reactions=Dict(),bounded_inclusive=false,burn_source=nothing)
     F=FusionConceptStage01
     n=length(shell_geometry.centers);nr=length(transport_geometry.regions)
     length(results)==n && length(region_roles)==nr || throw(DimensionMismatch("source shells or region roles"))
@@ -82,12 +82,13 @@ function mapped_transport_response(g,shell_geometry,magnet,surfaces,transport_ge
             throw(ArgumentError("sampled winding does not contain its declared coil centerline"))
         push!(volumes,solid.volume_m3)
     end
-    evidence=transport_reaction_evidence(results,materials;initial_nuclear_mass_energy_J,aggregate_reactions,bounded_inclusive)
+    evidence=transport_reaction_evidence(results,materials;initial_nuclear_mass_energy_J,aggregate_reactions,bounded_inclusive,burn_source)
+    columns_eV=evidence.source_shell_energies_eV
     birth=evidence.source_neutron_energy_eV
     columns=[vec(sum(r.regional_mean[1:2,:];dims=1)) for r in results]
     heat=reduce(hcat,columns)
     all(x->isfinite(x)&&x>=0,heat) || throw(DomainError(heat,"negative or nonfinite regional heat"))
-    by_role(role)=vec(sum(heat[findall(==(role),region_roles),:];dims=1))./birth
+    by_role(role)=vec(sum(heat[findall(==(role),region_roles),:];dims=1))./columns_eV
     surface=reduce(hcat,[r.primary_incidence_per_source for r in results])
     size(surface)==(length(receiver_area_m2),n) || throw(DimensionMismatch("surface receiver bins"))
     all(abs.(vec(sum(surface;dims=1)).+[r.mean[18] for r in results].-1).<1e-12) ||
@@ -98,9 +99,14 @@ function mapped_transport_response(g,shell_geometry,magnet,surfaces,transport_ge
         escaped_neutron_eV=r.mean[5],escaped_photon_eV=r.mean[6]) for (i,r) in enumerate(results)]
     all(b->b.relative_defect<1e-12,balances) ||
         throw(ArgumentError("raw MC energy is not a strict macroscopic map; retain its statistics and use an explicit estimator"))
-    tbr=[r.mean[7] for r in results];tbr_error=[r.standard_error[7] for r in results]
+    breeding_observable in (:tritons,:blanket_lithium_tritons) ||
+        throw(ArgumentError("unknown mapped tritium observable"))
+    score=only(findall(==(breeding_observable),first(results).global_observables))
+    all(r->r.global_observables[score]==breeding_observable,results) ||
+        throw(ArgumentError("mismatched breeding scores"))
+    tbr=[r.mean[score] for r in results];tbr_error=[r.standard_error[score] for r in results]
     statistical_relative=Float64[];unqualified=String[]
-    for (i,r) in enumerate(results),j in (3,4,5,6,7)
+    for (i,r) in enumerate(results),j in (3,4,5,6,score)
         if r.mean[j]>0
             push!(statistical_relative,sampling_sigma*r.standard_error[j]/r.mean[j])
         else
@@ -108,7 +114,8 @@ function mapped_transport_response(g,shell_geometry,magnet,surfaces,transport_ge
         end
     end
     nuclear_uncertainty=maximum(evidence.evaluation_kerma_bound.+(evidence.aggregate_upper.-evidence.aggregate_lower)./2;init=0.)
-    relative=maximum(statistical_relative;init=0.)+nuclear_uncertainty/birth
+    relative=maximum(statistical_relative;init=0.)+
+        maximum((evidence.evaluation_kerma_bound.+(evidence.aggregate_upper.-evidence.aggregate_lower)./2)./columns_eV)
     breeding_relative=maximum((sampling_sigma*tbr_error[i]/tbr[i] for i in eachindex(tbr) if tbr[i]>0);init=0.)
     row=merge(evidence.row,Dict{String,Any}(
         "geometry_sha256"=>F.mapped_neutron_geometry_digest(g,surfaces,shell_geometry.edges),
@@ -122,20 +129,42 @@ function mapped_transport_response(g,shell_geometry,magnet,surfaces,transport_ge
         "fast_neutron_threshold_eV"=>1e5,
         "first_wall_heat_fraction"=>by_role(:wall),"blanket_heat_fraction"=>by_role(:blanket),
         "winding_heat_fraction"=>by_role(:winding),"other_heat_fraction"=>by_role(:other),
-        "escape_fraction"=>[sum(r.mean[5:6])/birth for r in results],
-        "photon_escape_fraction"=>[r.mean[6]/birth for r in results],
+        "escape_fraction"=>[sum(r.mean[5:6])/E for (r,E) in zip(results,columns_eV)],
+        "photon_escape_fraction"=>[r.mean[6]/E for (r,E) in zip(results,columns_eV)],
         "source_unintercepted_fraction"=>[r.mean[18] for r in results],
         "breeding_relative_error"=>[-min(1.,breeding_relative),breeding_relative],
         "sampling_error_only"=>isempty(evidence.inclusive)&&iszero(nuclear_uncertainty),"sampling_sigma_multiplier"=>Float64(sampling_sigma),
         "nuclear_data_uncertainty_eV"=>nuclear_uncertainty,
         "zero_score_intervals_unqualified"=>unqualified,
         "microscopic_histories_renormalized"=>false,"nuclear_Q_inferred_from_residual"=>false))
+    if breeding_observable==:blanket_lithium_tritons
+        blanket=findall(==(:blanket),region_roles)
+        all(r->r.blanket_regions==blanket,results) || throw(ArgumentError("wrong source region in mapped transport"))
+        # Preserve all products in the nuclear ledger. The source actually
+        # admitted to the blanket may be smaller, even for lithium targets.
+        row["blanket_lithium_per_source"]=tbr
+        row["blanket_lithium_standard_error"]=tbr_error
+        row["outside_lithium_per_source"]=[sum((r.regional_mean[9,i] for i in eachindex(region_roles)
+            if region_roles[i]!=:blanket);init=0.) for r in results]
+        trace=F.neutron_origin_columns(tritium_origins,digest,n)
+        length(trace.layout)==nr && all(eachindex(region_roles)) do i
+            name,material,role=trace.layout[i]
+            r=transport_geometry.regions[i]
+            name==string(r.name) && material==string(r.material) && (role=="blanket")== (region_roles[i]==:blanket)
+        end || throw(ArgumentError("analog tritium origins do not belong to this assembly"))
+        row["tritium_origins"]=tritium_origins
+        row["tritium_origins_sha256"]=F.neutron_origin_digest(tritium_origins)
+        row["breeding_observable"]=String(breeding_observable)
+    elseif tritium_origins!==nothing
+        throw(ArgumentError("undeclared breeding partition"))
+    end
     if !isempty(evidence.inclusive)
         row["aggregate_Q_lower_eV_per_source"]=evidence.aggregate_lower
         row["aggregate_Q_upper_eV_per_source"]=evidence.aggregate_upper
     end
     declaration=Dict{String,Any}("source"=>"https://www.nndc.bnl.gov/endf-b8.0/",
         "relative_error"=>[-min(1.,relative),relative],"mapped_responses"=>[row])
+    burn_source===nothing || (declaration["dt_finite_burn_source"]=deepcopy(burn_source))
     mapped=F.mapped_shell_neutron_transport(g,shell_geometry,magnet,surfaces,declaration;birth_energy_eV=birth)
     (;row,declaration,mapped,balances,
         TBR_sampling_lower=max.(0.,tbr-sampling_sigma*tbr_error),
@@ -143,6 +172,130 @@ function mapped_transport_response(g,shell_geometry,magnet,surfaces,transport_ge
         upstream_limitations=unique(vcat([r.limitations for r in results]...)),
         whole_gamma1_validated=false,l5_full_all_physics_pillars_closed=false,
         full_physics_verified_net_gain=false)
+end
+
+# Likelihood-ratio derivative of the analog triton tally. Track survival
+# through all materials and the selected reaction, including descendants.
+# Conditional final states are held fixed. Never apply this derivative to
+# energy deposition, track-length tallies or an inclusive MT5 adjustment.
+function breeding_group_response(geometry,materials,source,blocks;histories,seed=20261202,check_deadline=()->nothing,
+    blanket_regions=nothing)
+    regions=blanket_regions===nothing ? Int[] : collect(Int,blanket_regions)
+    blanket_regions===nothing || (!isempty(regions) && allunique(regions) &&
+        all(i->i in eachindex(geometry.regions),regions)) || throw(ArgumentError("invalid breeding partition"))
+    observable=blanket_regions===nothing ? "nuclear_total" : "blanket_lithium_tritons"
+    histories>=2 && !isempty(blocks) && allunique((b["isotope"],b["MT"]) for b in blocks) ||
+        throw(ArgumentError("distinct MF33 reactions and independent histories required"))
+    occupied=Set{Tuple{String,Int}}()
+    channels=map(blocks) do b
+        members=Int.(get(b,"members",[b["MT"]]))
+        !isempty(members) || throw(ArgumentError("empty MF33 reaction group"))
+        for mt in members
+            key=(b["isotope"],mt)
+            mt>0 && !(key in occupied) || throw(ArgumentError("overlapping MF33 partials"))
+            push!(occupied,key)
+        end
+        edges=Float64.(b["edges_eV"])
+        length(edges)>1 && all(isfinite,edges) && all(>(0),diff(edges)) ||
+            throw(ArgumentError("invalid incident energy bins"))
+        n=length(edges)-1
+        (;isotope=b["isotope"],mt=b["MT"],members,edges,score=zeros(n),mean=zeros(n),m2=zeros(n),
+            uncovered=Ref(0.),outside_tracks=Ref(0),outside_derivative=Ref(0.))
+    end
+    params=sort!(unique(vcat([m.parameters for m in values(materials)]...)))
+    workspace=MCThreadWorkspace(geometry,materials,params,0)
+    rng=MersenneTwister(0)
+    tbr=m2=total=0.
+    for id in 1:histories
+        id%64==1 && check_deadline()
+        for b in channels
+            fill!(b.score,0.)
+            b.uncovered[]=0.
+        end
+        Random.seed!(rng,transport_seed(seed,id))
+        r=transport_history(geometry,materials,source,rng;parameters=params,workspace,tbr_scores=channels)
+        # A perturbation acts on all flights, including those outside
+        # the blanket. Restrict the response, never its path score.
+        total+=r.global_values[7]
+        y=blanket_regions===nothing ? r.global_values[7] : sum(r.regional[9,i] for i in regions)
+        delta=y-tbr
+        tbr+=delta/id
+        m2+=delta*(y-tbr)
+        for b in channels
+            b.outside_derivative[]+=y*b.uncovered[]/histories
+        end
+        for b in channels,i in eachindex(b.score)
+            d=y*b.score[i]
+            change=d-b.mean[i]
+            b.mean[i]+=change/id
+            b.m2[i]+=change*(d-b.mean[i])
+        end
+    end
+    denominator=histories*(histories-1)
+    (;geometry_sha256=transport_geometry_digest(geometry),histories,seed,tbr,observable,
+        nuclear_tbr=total/histories,blanket_regions=regions,sampling_se=sqrt(m2/denominator),responses=[
+            (;b.isotope,b.mt,b.members,b.edges,derivative=b.mean,derivative_se=sqrt.(b.m2./denominator),
+                uncovered_segments=b.outside_tracks[],uncovered_derivative=b.outside_derivative[]) for b in channels])
+end
+
+"""Collapse independent, conditioned time/energy strata into a spatial column.
+Retain integer event counts on the original samples. Reaction rates are
+expectations per birth, never rounded to equivalent event counts.
+"""
+function timed_transport_column(samples,rate_s;weights=nothing)
+    !isempty(samples) && rate_s>0 || throw(ArgumentError("empty timed source column"))
+    raw=[r.raw for r in samples]
+    first_bin=first(raw)
+    all(r->r.source_shell==first_bin.source_shell && r.transport_geometry_sha256==first_bin.transport_geometry_sha256 &&
+        r.global_observables==first_bin.global_observables &&
+        get(r,:blanket_regions,nothing)==get(first_bin,:blanket_regions,nothing) && r.source_rate_s>0 && r.event_counts_retained &&
+        r.histories>0 && r.standard_error[1]==0,raw) && allunique(r.seed for r in raw) ||
+        throw(ArgumentError("incompatible transport strata"))
+    weights===nothing && (weights=[r.source_rate_s/rate_s for r in raw])
+    length(weights)==length(raw) && all(x->isfinite(x)&&x>0,weights) ||
+        throw(ArgumentError("invalid transport basis weights"))
+    isapprox(sum(weights),1.;rtol=1e-12) || throw(ArgumentError("time strata do not recover shell rate"))
+    avg(f)=sum(w*f(r) for (r,w) in zip(samples,weights))
+    stderr(f)=sqrt.(sum((w.*f(r)).^2 for (r,w) in zip(samples,weights)))
+    frequency=Dict{Tuple{String,Int},Float64}()
+    heat=Dict{Int,Float64}()
+    error=Dict{Int,Float64}()
+    for (r,w) in zip(samples,weights)
+        for (key,count) in r.raw.event_counts
+            frequency[key]=get(frequency,key,0.)+w*(count/r.histories)
+        end
+        for (cell,v) in r.voxel_heat_eV_per_source
+            heat[cell]=get(heat,cell,0.)+w*v
+            # Keep the systematic part of each cell band fully correlated.
+            error[cell]=get(error,cell,0.)+w*r.voxel_heat_standard_error_eV[cell]
+        end
+    end
+    mean=avg(r->r.mean)
+    covariance_of_mean=sum(w^2 .* r.covariance_of_mean for (r,w) in zip(samples,weights))
+    analog=(;mean=avg(r->r.raw.mean),event_frequency=frequency,event_counts_retained=true,
+        source_rate_s=rate_s,source_energy_eV=mean[1],first_bin.source_shell,
+        maximum_source_energy_eV=maximum(r.source_energy_eV for r in raw))
+    regional_mean=avg(r->r.regional_mean)
+    balance=neutron_energy_balance(mean[1],[mean[2]],vec(regional_mean[1:2,:]);
+        escaped_neutron_eV=mean[5],escaped_photon_eV=mean[6])
+    balance.relative_defect<1e-12 && isapprox(sum(values(heat)),sum(mean[3:4]);rtol=1e-12) ||
+        throw(ArgumentError("timed response lost deposited energy"))
+    (;raw=analog,mean,regional_mean,balance,covariance_of_mean,blanket_regions=get(first_bin,:blanket_regions,nothing),
+        first_bin.transport_geometry_sha256,first_bin.global_observables,
+        standard_error=stderr(r->r.standard_error),regional_standard_error=stderr(r->r.regional_standard_error),
+        primary_incidence_per_source=avg(r->r.primary_incidence_per_source),
+        primary_incidence_standard_error=stderr(r->r.primary_incidence_standard_error),
+        voxel_heat_eV_per_source=heat,voxel_heat_standard_error_eV=error,
+        evaluation_kerma_bound_eV=avg(r->r.evaluation_kerma_bound_eV),
+        aggregate_MT5_Q_bound_eV=avg(r->r.aggregate_MT5_Q_bound_eV),
+        physical_receiver_heat_eV_per_source=avg(r->r.physical_receiver_heat_eV_per_source),
+        contiguous_receiver_heat_eV_per_source=avg(r->r.contiguous_receiver_heat_eV_per_source),
+        relocated_heat_eV_per_source=avg(r->r.relocated_heat_eV_per_source),
+        largest_heat_relocation_ring=maximum(r.largest_heat_relocation_ring for r in samples),
+        histories=sum(r.histories for r in raw),seed=[r.seed for r in raw],
+        spatial_heat_conditioned=all(r.spatial_heat_conditioned for r in samples),
+        bounded_nuclear_Q=all(r.bounded_nuclear_Q for r in samples),whole_gamma1_validated=false,
+        limitations=unique(vcat([r.limitations for r in samples]...)))
 end
 
 """Assemble the mainline reaction evidence from actual analog event counts.
@@ -153,13 +306,15 @@ Aggregate or unresolved channels are rejected. The caller must provide the
 physical finite nuclear-energy inventory used by its macroscopic ledger.
 Passing this particle/Q contract does not certify transport model closure.
 """
-function transport_reaction_evidence(results,materials;initial_nuclear_mass_energy_J,aggregate_reactions=Dict(),bounded_inclusive=false)
+function transport_reaction_evidence(results,materials;initial_nuclear_mass_energy_J,aggregate_reactions=Dict(),bounded_inclusive=false,burn_source=nothing)
     raw=[hasproperty(r,:raw) ? r.raw : r for r in results];n=length(raw)
     n>0 && length(initial_nuclear_mass_energy_J)==n || throw(DimensionMismatch("source-bin nuclear inventory"))
+    events(r)=hasproperty(r,:event_frequency) ? r.event_frequency : r.event_counts
+    exposure(r)=hasproperty(r,:event_frequency) ? 1. : r.histories
     for r in raw
         r.event_counts_retained && r.mean[13]==r.mean[19]==r.mean[20]==0 ||
             throw(ArgumentError("complete retained and transported reaction tallies are required"))
-        unresolved=sum(count for ((_,mt),count) in r.event_counts if mt==5;init=0)/r.histories
+        unresolved=sum(count for ((_,mt),count) in events(r) if mt==5;init=0)/exposure(r)
         isapprox(r.mean[11],unresolved;atol=1e-12,rtol=0) && isapprox(r.mean[12],unresolved;atol=1e-12,rtol=0) ||
             throw(ArgumentError("non-aggregate nuclear channel or stoichiometry record is incomplete"))
     end
@@ -171,7 +326,7 @@ function transport_reaction_evidence(results,materials;initial_nuclear_mass_ener
         end
         kernels[kernel.name]=kernel
     end
-    keys_used=sort!(unique(vcat([collect(keys(r.event_counts)) for r in raw]...)))
+    keys_used=sort!(unique(vcat([collect(keys(events(r))) for r in raw]...)))
     reactions=Dict{String,Any}[]
     inclusive=String[]
     aggregate_delta=zeros(n);aggregate_tritium=zeros(n);aggregate_lower=zeros(n);aggregate_upper=zeros(n)
@@ -182,14 +337,14 @@ function transport_reaction_evidence(results,materials;initial_nuclear_mass_ener
         j===nothing && throw(ArgumentError("retained event is absent from the evaluated kernel"))
         products=kernel.stoichiometry[j];Q=kernel.nuclear_Q_eV[j]
         id=isotope*"_MT"*string(mt)
-        counts=[get(r.event_counts,(isotope,mt),0)/r.histories for r in raw]
+        counts=[get(events(r),(isotope,mt),0)/exposure(r) for r in raw]
         if mt==5
             entry=get(aggregate_reactions,id,nothing)
             if entry===nothing && bounded_inclusive
                 limits=get(kernel.inclusive_q_bounds_eV,mt,(-15e6,10e6))
                 # Any additional kinematically accessible endothermic channel must still fit the declared Q lower bound.
                 (haskey(kernel.inclusive_q_bounds_eV,mt) ||
-                    (50<=kernel.mass_number<=208 && all(r->0<r.mean[1]<=-first(limits),raw))) ||
+                    (50<=kernel.mass_number<=208 && all(r->0<get(r,:maximum_source_energy_eV,r.mean[1])<=-first(limits),raw))) ||
                     throw(ArgumentError("declared heavy-target MT5 Q interval is outside its scope for "*id))
                 q=sum(limits)/2
                 bounded_present=true;push!(inclusive,id)
@@ -229,7 +384,12 @@ function transport_reaction_evidence(results,materials;initial_nuclear_mass_ener
             "products"=>[Dict("nucleon_number"=>a,"charge_number"=>z,"count"=>count) for (a,z,count) in products]))
     end
     source=[r.mean[1] for r in raw]
-    all(==(first(source)),source) || throw(ArgumentError("mainline source bins require the same neutron birth energy"))
+    F=FusionConceptStage01
+    birth=burn_source===nothing ? first(source) : burn_source["mean_neutron_energy_eV"]
+    spatial=burn_source!==nothing && haskey(burn_source,"shell_neutron_rates_s")
+    spatial || all(==(first(source)),source) || throw(ArgumentError("undeclared heterogeneous neutron birth energies"))
+    all(F._neutron_source_energy_matches(r.mean[1],E) for (r,E) in zip(results,source)) ||
+        throw(ArgumentError("conditioned response changed the source energy"))
     row=Dict{String,Any}("nuclear_reactions"=>reactions,
         "nuclear_mass_release_eV_per_source"=>[r.mean[2] for r in raw]+aggregate_delta,
         "escaped_neutrons_per_source"=>[r.mean[8] for r in raw],
@@ -245,8 +405,17 @@ function transport_reaction_evidence(results,materials;initial_nuclear_mass_ener
     if bounded_inclusive
         row["evaluation_kerma_bound_eV"]=evaluation_kerma_bound
     end
-    audit=FusionConceptStage01.mapped_neutron_reaction_evidence(row,n,first(source))
-    (;row,audit,source_neutron_energy_eV=first(source),
+    if spatial
+        row["shell_neutron_energies_eV"]=copy(source)
+        all(get(r,:source_shell,nothing)==i && F._neutron_source_energy_matches(get(r,:source_energy_eV,nothing),source[i])
+            for (i,r) in pairs(raw)) || throw(ArgumentError("unbound neutron source shell"))
+        row["shell_neutron_rates_s"]=[get(r,:source_rate_s,nothing) for r in raw]
+    end
+    columns=F.neutron_column_energies(row,burn_source,n,birth)
+    all(F._neutron_source_energy_matches.(source,columns)) ||
+        throw(ArgumentError("transport energy does not match the declared burn source"))
+    audit=F.mapped_neutron_reaction_evidence(row,n,columns)
+    (;row,audit,source_neutron_energy_eV=birth,source_shell_energies_eV=columns,
         inclusive,aggregate_delta,aggregate_lower,aggregate_upper,aggregate_tritium,evaluation_kerma_bound,bounded_inclusive,
         whole_gamma1_validated=false,full_physics_verified_net_gain=false)
 end

@@ -319,10 +319,12 @@ function native_declared_stability(candidate::Candidate,samples::AbstractVector{
     hasproperty(win,:cross_checked_ill_conditioned_steps) &&
         (result["independently_cross_checked_ill_conditioned_steps"]=win.cross_checked_ill_conditioned_steps)
     result["exact_rate_only_state_count"]=length(rate_only_rows)
+    hasproperty(win,:dominant_direction) && (result["dominant_direction"]=win.dominant_direction)
     win.one_sided_state_jacobian_columns>0 && (result["perturbation_scope"]=
         "one-sided local derivatives are present; unrestricted singular amplification is not a proven maximum over physically admissible state-bound perturbations")
     if hasproperty(win,:mode_evidence) && win.mode_evidence!==nothing
         mode=win.mode_evidence
+        result["dominant_direction"]=mode["dominant_direction"]
         positive=length(mode["positive_direction_bound_violations"])
         negative=length(mode["negative_direction_bound_violations"])
         result["dominant_mode_bound_check"]=Dict("positive_direction_violations"=>positive,

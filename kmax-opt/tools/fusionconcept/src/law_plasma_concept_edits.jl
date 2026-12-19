@@ -64,13 +64,43 @@ function concept_engineering_contract(config)
     contract
 end
 
+uses_cycle_budget(config)=any(k->haskey(config,k),("radial_dynamics","system_cycle","operating_cycle","cycle_evaluation"))
+
 function concept_task_key(task::ConceptTask,config=Dict())
     key=(task.boundary, :steady_or_closed_cycle, task.duration_s, task.step_s, task.radial_support,
         task.meter_relative_error,task.target_rating_W_m2,task.require_engineering_bounds,
         task.max_step_attempts,task.max_iterations,discovery_contract_digest(concept_engineering_contract(config)))
     task.joint_support_samples>0 && (key=(key...,:latin_hypercube,task.joint_support_samples))
-    haskey(config,"radial_dynamics") ? (key...,task.max_pulse_step_attempts) : key
+    uses_cycle_budget(config) ? (key...,task.max_pulse_step_attempts) : key
 end
+
+"""Recover the exact mainline task from its portable key and physical contract."""
+function concept_task_from_key(key,config)
+    key isa AbstractVector && length(key)>=2 && string(key[2])=="steady_or_closed_cycle" || return nothing
+    length(key)>=11 || throw(ArgumentError("incomplete mainline verification task"))
+    fields=string.(key)
+    support=fields[5]
+    startswith(support,"(") && endswith(support,")") || throw(ArgumentError("invalid mainline radial support"))
+    radial=Tuple(parse.(Float64,strip.(split(chop(support;head=1,tail=1),',';keepempty=false))))
+    joint=length(fields)>=13 && fields[12]=="latin_hypercube" ? parse(Int,fields[13]) : 0
+    pulse=uses_cycle_budget(config) ? parse(Int,last(fields)) : ConceptTask().max_pulse_step_attempts
+    task=ConceptTask(boundary=fields[1],duration_s=parse(Float64,fields[3]),step_s=parse(Float64,fields[4]),
+        radial_support=radial,joint_support_samples=joint,meter_relative_error=parse(Float64,fields[6]),
+        target_rating_W_m2=parse(Float64,fields[7]),require_engineering_bounds=parse(Bool,fields[8]),
+        max_step_attempts=parse(Int,fields[9]),max_iterations=parse(Int,fields[10]),max_pulse_step_attempts=pulse)
+    collect(string.(concept_task_key(task,config)))==fields ||
+        throw(ArgumentError("mainline verification task differs from its candidate engineering contract"))
+    task
+end
+
+# A finite review changes only the horizon and clips its mainline step.
+function concept_review_task(mission::ConceptTask,duration_s)
+    settings=(;(k=>getproperty(mission,k) for k in fieldnames(ConceptTask))...)
+    ConceptTask(;settings...,duration_s,step_s=min(mission.step_s,duration_s))
+end
+
+concept_task_digest(key::AbstractVector)=discovery_contract_digest(Dict("mainline_task"=>collect(string.(key))))
+concept_task_digest(task::ConceptTask,config)=concept_task_digest(collect(concept_task_key(task,config)))
 
 function concept_parallel_bulk(geometry,transport)
     if haskey(transport,"parallel_boundary")
@@ -180,8 +210,8 @@ function replace_concept_mechanism(data,donor,region)
     child
 end
 
-function concept_shell_input(cfg,scenario;geometry_reference=Ref{Any}(),module_error_sample=Dict{String,Float64}())
-    data,geometry=plasma_shell_input(cfg,scenario;geometry_reference,module_error_sample)
+function concept_shell_input(cfg,scenario;geometry_reference=Ref{Any}(),module_error_sample=Dict{String,Float64}(),startup_moments=nothing)
+    data,geometry=plasma_shell_input(cfg,scenario;geometry_reference,module_error_sample,startup_moments)
     recipe=get(cfg,"mechanism_rewrite",nothing)
     recipe===nothing && return data,geometry
     recipe=="series_utility_cooling" || throw(ArgumentError("unknown shell mechanism rewrite $recipe"))
@@ -201,7 +231,7 @@ end
 function prepare_plasma_concept(config,task::ConceptTask,registry_context::RegistryContext;
         authenticated_hifi_review::Union{Nothing,AuthenticatedHiFiReview}=nothing)
     haskey(config,"authenticated_hifi_review") && card_fail("hifi_scope","review must come from the published attachment index")
-    authenticated_hifi_review===nothing || authenticate_hifi_review(config,authenticated_hifi_review)
+    authenticated_hifi_review===nothing || authenticate_hifi_review(config,authenticated_hifi_review;task)
     cfg=concept_config(config,task)
     reference=Ref{Any}()
     data,geometry=concept_shell_input(cfg,CONCEPT_NOMINAL;geometry_reference=reference)
@@ -259,6 +289,38 @@ end
 function clear_vacuum_sol_connection!(config)
     haskey(config,"sol_two_zone") && delete!(config["sol_two_zone"],"vacuum_open_connection")
     config
+end
+
+function axial_installation_digest(cfg;legacy=false)
+    g=cfg["geometry"]
+    physical=Dict{String,Any}(k=>g[k] for k in ("metric","radius_m","length_m","external_field_T",
+        "closed_radius_m","axial_exhaust_radius_m","radial_build","curve_coils","magnet_engineering") if haskey(g,k))
+    physical["aperture_m"]=get(get(g,"neutron_transport",Dict()),"end_aperture_radius_m",0.)
+    physical["target"]=cfg["target"]
+    fuel=get(cfg,"dt_fuel",Dict())
+    if haskey(fuel,"external_SOL_neutral_particles_s")
+        physical["external_SOL_neutral_particles_s"]=fuel["external_SOL_neutral_particles_s"]
+        if haskey(fuel,"external_SOL_neutral_source")
+            physical["external_SOL_neutral_source"]=fuel["external_SOL_neutral_source"]
+            haskey(fuel,"inlet_temperature_K") || throw(ArgumentError("gas valve requires an inlet temperature"))
+            physical["inlet_temperature_K"]=fuel["inlet_temperature_K"]
+        end
+        sol=get(cfg,"sol_two_zone",Dict())
+        physical["prescribed_SOL_background"]=Dict(k=>sol[k] for k in ("neutral_density_m3","impurity_fraction","core_penetration") if haskey(sol,k))
+    end
+    for k in ("rf","end_rf","beam")
+        haskey(cfg,k) && (physical[k]=cfg[k])
+    end
+    physical["plant"]=filter(p->first(p)!="meter_relative_error",cfg["plant"])
+    if !legacy && haskey(cfg,"l5_verification")
+        data=cfg["l5_verification"]
+        # Bind all actual equipment and service inputs, including future ports.
+        # Parent identity and the digest itself are provenance, not equipment.
+        physical["installation"]=filter(p->first(p)!="design_basis",data)
+        physical["sol_two_zone"]=get(cfg,"sol_two_zone",Dict())
+        physical["controls"]=get(cfg,"l5_controls",Dict())
+    end
+    discovery_contract_digest(physical)
 end
 
 """Repartition magnetic shells and reconnect paired radial/end flows."""
@@ -1060,4 +1122,272 @@ function perturb_plasma_concept(config,rng::AbstractRNG;radius=0.12)
         end
     end
     child
+end
+
+"""Optimistic periodic limits. All isotope counts and shaft energies cover one period."""
+function periodic_necessary_conditions(;feed_atoms,burn_atoms,pumped_atoms,recovery_upper,
+        tbr_upper,turbomachinery_J,motor_shaft_J,generator_load_J)
+    all(x->card_number(x) && x>=0,(feed_atoms,burn_atoms,pumped_atoms,tbr_upper,
+        turbomachinery_J,motor_shaft_J,generator_load_J)) && card_number(recovery_upper) &&
+        0<=recovery_upper<=1 || throw(ArgumentError("invalid periodic ports"))
+    Dict("tritium_shortfall_atoms"=>feed_atoms-recovery_upper*pumped_atoms-tbr_upper*burn_atoms,
+        "shaft_shortfall_J"=>generator_load_J-turbomachinery_J-motor_shaft_J)
+end
+
+function measured_period_limits(e)
+    result=Dict{String,Float64}()
+    upper=get(get(e,"joint_breeding",Dict()),"upper_bred_atoms_by_period",[])
+    fuel=get(get(e,"tritium_cycle",Dict()),"phases",[])
+    thermal=get(get(e,"thermal_cycle",Dict()),"phases",[])
+    function periods(rows)
+        [r for i in unique([p["cycle"] for p in rows])
+            for r in ([p for p in rows if p["cycle"]==i],)
+            if length(r)==4 && length(unique([p["phase"] for p in r]))==4 &&
+            all(p["end_s"]>p["start_s"] for p in r) &&
+            all(r[j]["end_s"]==r[j+1]["start_s"] for j in 1:3)]
+    end
+    for r in periods(fuel)
+        i=first(r)["cycle"]
+        1<=i<=length(upper) || continue
+        demand=sum(p["feed_atoms"]-p["pumped_atoms"] for p in r)-upper[i]
+        demand>get(result,"tritium_shortfall_atoms",-Inf) || continue
+        result["tritium_shortfall_atoms"]=demand
+        # Optimistic bound: even instantaneous full pump recovery leaves
+        # this demand. Never infer actual processing yield from this bound.
+        for key in ("feed_atoms","pumped_atoms","lost_atoms","burned_atoms","bred_atoms")
+            delete!(result,key)
+        end
+        if all(p->all(k->haskey(p,k),("burned_atoms","lost_atoms","bred_atoms")),r)
+            for key in ("feed_atoms","pumped_atoms","lost_atoms","burned_atoms","bred_atoms")
+                result[key]=sum(p[key] for p in r)
+            end
+        end
+    end
+    for r in periods(thermal)
+        services=[get(p,"services",Dict()) for p in r]
+        all(s->haskey(s,"shaft_meters_J"),services) || continue
+        for key in keys(first(services)["outputs_J"])
+            startswith(key,"rotor/") || continue
+            name=chopprefix(key,"rotor/")
+            demand=sum(s["outputs_J"][key]-s["shaft_meters_J"]["motor_shaft/"*name]-
+                s["shaft_meters_J"]["turbomachinery/"*name] for s in services)
+            result["shaft_shortfall_J"]=max(get(result,"shaft_shortfall_J",-Inf),demand)
+        end
+    end
+    result
+end
+
+# Keep measured violations separate from missing models and solver failures.
+function exhaust_violations(parent)
+    points=get(parent,"support",[])
+    !isempty(points) && length(points)==length(get(parent,"support_plan",[])) &&
+        all(s->s["status"]=="computed" && get(s,"relative_conservation_defect",Inf)<CONCEPT_CONSERVATION_LIMIT,points) ||
+        return Dict{String,Any}()
+    gaps=Dict{String,Any}()
+    for (name,unit) in (("divertor_detachment_temperature","K"),("partially_detached_target_load","W/m^2"))
+        row=get(get(parent,"constraints",Dict()),name,Dict())
+        get(row,"status","")=="not_met" && get(row,"unit","")==unit &&
+            get(row,"comparison","")=="<=" || continue
+        span=get(row,"support_margin_span",[])
+        limit=get(row,"threshold",nothing)
+        finite_concept_value(limit) && limit>0 && !isempty(span) &&
+            all(finite_concept_value,span) && minimum(span)<0 || continue
+        gaps[name]=Dict("unit"=>unit,"excess"=>-minimum(span),"limit"=>limit,
+            "scope"=>get(row,"support_scope","unknown"),"margin_lower"=>get(row,"margin_lower","unknown"),
+            "margin_upper"=>get(row,"margin_upper","unknown"))
+    end
+    gaps
+end
+
+function exhaust_feedback_edit(cfg,parent,gaps,attempt)
+    # Retain the physical support which actually sets the load, not a
+    # synthetic combination of nominal area and worst-case temperature.
+    samples=parent["support"]
+    load="partially_detached_target_load"
+    quantity=haskey(gaps,load) ? "peak_heat_flux_W_m2" : "target_temperature_K"
+    all(s->finite_concept_value(get(get(s,"sol",Dict()),quantity,nothing)),samples) ||
+        throw(ArgumentError("missing exhaust support measurement"))
+    index=argmax([s["sol"][quantity] for s in samples])
+    sol=samples[index]["sol"]
+    all(k->finite_concept_value(get(sol,k,nothing)),("exhaust_power_W","radiated_fraction",
+        "target_area_m2","peak_heat_flux_W_m2","target_temperature_K")) &&
+        sol["exhaust_power_W"]>0 && sol["target_area_m2"]>0 && haskey(cfg,"sol_two_zone") ||
+        throw(ArgumentError("no resolved exhaust power and footprint"))
+    coords=concept_coordinates(cfg)
+    child=deepcopy(cfg)
+    steps=Dict{String,Any}[]
+    for name in sort!(collect(keys(gaps)))
+        gap=gaps[name]
+        # For the untraced toroidal Eich footprint, lambda_q scales as
+        # Bp^-1.19. Change Ip through the common editor, not the area or
+        # expansion factor. The re-solve must pay current drive and recheck
+        # the field, Eich domain, q, beta, density and engineering limits.
+        step=min(.25,log1p(gap["excess"]/gap["limit"]))
+        if gap["unit"]=="W/m^2" && :plasma_current in coords &&
+                cfg["geometry"]["metric"]=="toroidal" && cfg["transport"]["bulk"]=="closed_field_core" &&
+                haskey(cfg,"current_drive") && !haskey(cfg,"current_free_transport") &&
+                haskey(cfg,"target") && all(in(coords),(:field,:fuel)) &&
+                !haskey(cfg,"l5_verification") && !haskey(cfg["target"],"open_field_surface")
+            # Preserve the geometric q scale (Bt/Ip) and the nominal
+            # Greenwald fraction (n/Ip). Actual equilibrated profiles,
+            # coil burden and beta still come from a fresh coupled solve.
+            for key in (:plasma_current,:field,:fuel)
+                child=step_concept_coordinate(child,key,-step;preserve_engineering_limits=true)
+                push!(steps,Dict("coordinate"=>string(key),"log_step"=>-step))
+            end
+        else
+            choices=filter(in(coords),[:sol_seeding,:heating,:sol_neutral_density])
+            isempty(choices) && continue
+            key=choices[mod1(attempt+1,length(choices))]
+            any(s->s["coordinate"]==string(key),steps) && continue
+            key==:heating && (step=-step)
+            child=step_concept_coordinate(child,key,step;preserve_engineering_limits=true)
+            push!(steps,Dict("coordinate"=>string(key),"log_step"=>step))
+        end
+    end
+    isempty(steps) && throw(ArgumentError("no compatible exhaust design coordinate"))
+    child=rebuild_sol_installation(cfg,child)
+    info=Dict{String,Any}("change"=>"non_structural","coordinate_steps"=>steps,
+        "feedback_reasons"=>sort!(collect(keys(gaps))),"feedback_gaps"=>gaps,
+        "parent_exhaust"=>sol,"parent_support_index"=>index,"parent_meters"=>samples[index]["metered"])
+    if haskey(gaps,load)
+        # With the installed footprint held fixed, at least this much
+        # arriving power must take a different path. Never book it as lost.
+        info["fixed_footprint_relief_W"]=max(0.,sol["peak_heat_flux_W_m2"]-gaps[load]["limit"])*sol["target_area_m2"]
+    end
+    (;child,info)
+end
+
+function necessary_escape_conditions(parent;exhaust=false)
+    ratio=0.
+    for row in get(parent,"support",[])
+        get(row,"status","")=="solve_failed" || continue
+        for reason in get(row,"sol_rejected_trials",String[])
+            hit=match(r"SOL sheath floor: lower_W=([0-9.eE+-]+) input_W=([0-9.eE+-]+)",reason)
+            hit===nothing && continue
+            floor,power=tryparse.(Float64,hit.captures)
+            if floor!==nothing && power!==nothing && isfinite(floor) && 0<power<floor
+                ratio=max(ratio,floor/power)
+            end
+        end
+    end
+    limits=haskey(parent,"reactor_operation_evidence") ?
+        measured_period_limits(parent["reactor_operation_evidence"]) :
+        get(parent,"periodic_necessary_conditions",Dict())
+    inventory=get(limits,"tritium_shortfall_atoms",0.)>0
+    shaft=get(limits,"shaft_shortfall_J",0.)>0
+    gaps=exhaust && !(ratio>1 || inventory || shaft) ? exhaust_violations(parent) : nothing
+    ratio>1 || inventory || shaft || (gaps!==nothing && !isempty(gaps)) || return nothing
+    (;ratio,limits,inventory,shaft,gaps)
+end
+
+# For a fully open D/T column the source feeds two ions and roughly two
+# electrons per pair. Price their end enthalpies at the existing reservoir
+# temperature. This proposes an operating point only: the coupled solve
+# still measures both radial signs, radiation, domain and detachment.
+function open_end_drive_proposal(cfg,required,attempt)
+    t=cfg["transport"]
+    get(t,"end_loss_closure","")=="pitch_angle_scattering" &&
+        t["bulk"]=="gas_dynamic" && get(t,"outer","")=="conducting_reservoir" &&
+        haskey(cfg,"rf") && !haskey(cfg,"end_rf") && !haskey(cfg,"beam") &&
+        !haskey(cfg,"radial_dynamics") && isempty(get(cfg,"mechanism_modules",[])) || return nothing
+    rf=cfg["rf"]
+    f=get(rf,"ion_power_fraction",0.)
+    coupled=1-get(rf,"outside_core_fraction",0.)
+    source=cfg["dt_fuel"]["open_particles_per_species_s"]
+    T=cfg["plasma"]["reservoir_eV"]
+    0<f<1 && 0<coupled<=1 && min(T,source,rf["power_W"])>0 || return nothing
+    # Probe beyond the local single-coordinate radius without changing the
+    # initial density scale or a hardware limit. Keep this redesign explicit.
+    fuel_step=clamp(2required,.5,1.)-.05mod(attempt,5)
+    feed=source*exp(fuel_step)
+    share=max(t["ion_end_energy_kTi"]/f,t["electron_end_energy_kTe"]/(1-f))
+    estimate=2feed*BENCHMARK_EV*T*share/coupled
+    power=max(rf["power_W"],estimate*exp(.1+.025mod(attempt,6)))
+    all(isfinite,(feed,power)) || throw(ArgumentError("invalid open-end feed or installed RF proposal"))
+    child=deepcopy(cfg)
+    child["dt_fuel"]["open_particles_per_species_s"]=feed
+    child["rf"]["power_W"]=power
+    (;child,feed,power,estimate)
+end
+
+function necessary_escape_edit(cfg,parent,attempt;exhaust=false)
+    conditions=necessary_escape_conditions(parent;exhaust)
+    conditions===nothing && return nothing
+    conditions.gaps===nothing || return exhaust_feedback_edit(cfg,parent,conditions.gaps,attempt)
+    (;ratio,limits,inventory,shaft)=conditions
+    delta=.10+.025mod(attempt,6)
+    coords=concept_coordinates(cfg)
+    steps=Pair{Symbol,Float64}[]
+    installed=get(get(get(cfg,"l5_verification",Dict()),"design_basis",Dict()),"schema","")=="axial_installed_engineering_v1"
+    # The open source also powers the sheath. On the installed scattering
+    # branch, paired log perturbations gave -d log(floor/input)/d log(S)
+    # near 0.17. This is a proposal scale only, never a feasibility test.
+    opened=ratio>1 && :open_fuel in coords && haskey(cfg,"sol_two_zone") &&
+        concept_parallel_bulk(cfg["geometry"],cfg["transport"]) in ("gas_dynamic","open_shell_gas_dynamic")
+    required=opened ? log(ratio)/.17 : 0.
+    # A sheath power deficit provides no lower bound on collisionality.
+    # Preserve the loss model and its domain. Distinct retries trade paid RF
+    # against feed within the same coordinate limits.
+    loaded=opened && installed && required>.25 && !inventory
+    drive=loaded && !shaft ? open_end_drive_proposal(cfg,required,attempt) : nothing
+    if drive!==nothing
+        child=rebuild_sol_installation(cfg,drive.child)
+        info=Dict{String,Any}("change"=>"non_structural","parent_periodic_necessary_conditions"=>limits,
+            "sheath_excess_ratio"=>ratio,"end_loss_closure"=>child["transport"]["end_loss_closure"],
+            "open_end_drive"=>Dict("feed_per_species_s"=>drive.feed,"rf_power_W"=>drive.power,
+                "reservoir_enthalpy_rf_estimate_W"=>drive.estimate))
+        return (;child,info)
+    end
+    if inventory || (ratio>1 && !opened)
+        for key in (:open_fuel,:fuel)
+            key in coords && push!(steps,key=>-delta)
+        end
+    elseif opened
+        fuel_step=loaded ? .25-.025mod(attempt,6) : clamp(1.1required,.05,.25)
+        push!(steps,:open_fuel=>fuel_step)
+    end
+    if ratio>1
+        :heating in coords && push!(steps,:heating=>(loaded ? .25 : clamp(log(ratio),delta,.25)))
+        !installed && :collector in coords && haskey(cfg,"sol_two_zone") &&
+            !haskey(cfg["sol_two_zone"],"vacuum_open_connection") && push!(steps,:collector=>delta)
+    end
+    child=if isempty(steps)
+        deepcopy(cfg)
+    elseif length(steps)==1
+        step_concept_coordinate(cfg,first(steps)...;preserve_engineering_limits=true)
+    else
+        step_concept_coordinates(cfg,steps;preserve_engineering_limits=true)
+    end
+    if installed
+        child=rebuild_sol_installation(cfg,child)
+    else
+        delete!(child,"hifi_observations")
+    end
+    if shaft
+        loops=get(get(get(child,"l5_verification",Dict()),"service_initialization",Dict()),"loops",Dict())
+        for loop in values(loops)
+            loop["generator_shaft_load_W"]*=exp(-delta)
+        end
+        if isempty(loops) && :heating in coords && ratio<=1
+            push!(steps,:heating=>delta)
+            child=step_concept_coordinate(child,:heating,delta;preserve_engineering_limits=true)
+            installed && (child=rebuild_sol_installation(cfg,child))
+        elseif !isempty(loops)
+            if installed
+                controls=get(child,"l5_controls",Dict())
+                if haskey(controls,"service_initialization")
+                    controls["service_initialization"]=deepcopy(child["l5_verification"]["service_initialization"])
+                end
+                child["l5_verification"]["design_basis"]["installation_sha256"]=axial_installation_digest(child)
+            end
+            push!(steps,:generator_shaft_load=>-delta)
+        end
+    end
+    child==cfg && throw(ArgumentError("no compatible escape from violated necessary condition"))
+    info=Dict{String,Any}("change"=>"non_structural","parent_periodic_necessary_conditions"=>limits,
+        "coordinate_steps"=>[Dict("coordinate"=>string(k),"log_step"=>v) for (k,v) in steps])
+    ratio>1 && (info["sheath_excess_ratio"]=ratio)
+    opened && (info["end_loss_closure"]=get(child["transport"],"end_loss_closure","gas_dynamic"))
+    (;child,info)
 end

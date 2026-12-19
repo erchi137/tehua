@@ -182,11 +182,12 @@ function bind_dt_channels!(config,geometry,coil,traced,core_radius,local_field,
         delete!(uses,"neutrons_out")
         bind_neutron_heat!(g,neutron_transport,plant,blanket,"neutron_energy",neutron_loss,parameter,compute,power_port)
     end
-    kinetic_e=neutron_transport===nothing ? 0. :
-        get(neutron_transport,:source_neutron_energy_eV,BENCHMARK_DT_NEUTRON_EV)*BENCHMARK_EV-neutron_e
+    source_eV=neutron_transport===nothing ? BENCHMARK_DT_NEUTRON_EV :
+        get(neutron_transport,:source_shell_energies_eV,get(neutron_transport,:source_neutron_energy_eV,BENCHMARK_DT_NEUTRON_EV))
+    kinetic_e=source_eV.*BENCHMARK_EV.-neutron_e
     if !iszero(kinetic_e)
         # The burn-window source includes reactant kinetic energy in addition to D-T rest-mass release.
-        energy=parameter("neutron_birth_ion_energy_per_reaction","J",kinetic_e)
+        energy=parameter("neutron_birth_ion_energy_per_reaction","J",kinetic_e;shape=kinetic_e isa Real ? "scalar" : "cells")
         rate=dt_birth_rate("neutron_birth_ion_energy_events")
         transfer=compute("neutron_birth_ion_energy_power",["r"=>rate,"e"=>energy],
             "out"=>benchmark_node("multiply","W/m^3","cells","\$r","\$e"))
@@ -207,5 +208,5 @@ function bind_dt_channels!(config,geometry,coil,traced,core_radius,local_field,
     process("dt_reaction","reaction",[("deuterium",-1.0,"1"),("tritium",-1.0,"1"),("helium",1.0,"1"),
             ("neutrons",1.0,"1"),("alpha_energy",alpha_e,"J"),("neutron_energy",neutron_e,"J")],
         reaction_inputs;extra)
-    neutron_e+kinetic_e
+    neutron_e .+ kinetic_e
 end

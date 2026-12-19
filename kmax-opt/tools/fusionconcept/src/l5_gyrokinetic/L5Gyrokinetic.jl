@@ -14,7 +14,9 @@ const Vec3 = NTuple{3,Float64}
 
 include("flux_tube_geometry.jl")
 include("neoclassical_3d.jl")
+include("energy_flux_spectrum.jl")
 include("gyrokinetic_fluxtube.jl")
+include("linear_diagnostics.jl")
 include("experiments_gk.jl")
 include("bridge_gk.jl")
 

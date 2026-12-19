@@ -5,6 +5,50 @@ function oracle_same_si(x,y)
     x isa Real && y isa Real && isfinite(x) && isfinite(y) && isapprox(x,y;rtol=1e-12,atol=0)
 end
 
+# The trace fraction is an algebraic radiation closure. It neither
+# supplies particles nor prescribes a tungsten influx through the wall.
+function sol_impurity_emission(fz,knots_K,coefficients,mass,cells,fraction,volume)
+    F=FusionConceptStage01
+    0<=fz<1 || throw(ArgumentError("SOL impurity fraction must lie in [0,1)"))
+    table=F.Physics._impurity_cooling_table(knots_K,coefficients)
+    knots=first(table)
+    0<fraction<=1 || throw(ArgumentError("SOL radiating length fraction must lie in (0,1]"))
+    function impurity_power(i,te,ti,flux,area,ds,unit_W)
+        kelvin=te*F.BENCHMARK_EV/F.BENCHMARK_KB
+        log_knots,log_coefficients=table[2:3]
+        # Pick the interpolation segment on the real axis and retain the
+        # complex-step tangent used by the conservative sheath root solve.
+        coordinate=real(kelvin)
+        coefficient=if coordinate<first(knots)
+            exp(first(log_coefficients))*kelvin/first(knots)
+        elseif coordinate>=last(knots)
+            exp(last(log_coefficients))
+        else
+            j=searchsortedlast(knots,coordinate)
+            t=(log(kelvin)-log_knots[j])/(log_knots[j+1]-log_knots[j])
+            exp((1-t)*log_coefficients[j]+t*log_coefficients[j+1])
+        end
+        mach=.45+.55i/cells
+        density=flux*Edge.density_unit*volume/(area*mach*Edge.bohm_sheath(te,ti;mass).sound_m_s)
+        radiating_fraction=clamp(i-cells*(1-fraction),0.,1.)
+        fz*density^2*coefficient*area*ds*radiating_fraction/unit_W
+    end
+    impurity_power
+end
+
+# Bracketing probes may leave the table. No emitting cell in the
+# converged profile may use those numerical continuations as a datum.
+function sol_emission_domain(kelvin,knots,fraction,fz)
+    maximum(kelvin)<=last(knots) ||
+        throw(ArgumentError("SOL electron temperature exceeds the declared atomic table"))
+    if fz>0
+        boundary=length(kelvin)*(1-fraction)
+        all(i->i<=boundary || kelvin[i]>=first(knots),eachindex(kelvin)) ||
+            throw(ArgumentError("SOL emitting cell below the declared atomic table"))
+    end
+    nothing
+end
+
 function l5_sol_sample(row)
     F=FusionConceptStage01
     s=row["l5_sol_controls"]
@@ -14,6 +58,9 @@ function l5_sol_sample(row)
         "flux_expansion"=>s["flux_expansion"],
         "neutral_puff_particles_s"=>s["neutral_puff_density_s"]*Edge.density_unit*s["volume_m3"])
     optional=get(s,"si_ports",Dict())
+    any(d->any(k->haskey(d,k),("density","sol_atomic_densities","table_electron_densities_m3")),
+        (optional,row["inputs"],s)) &&
+        throw(ArgumentError("the one-dimensional SOL oracle cannot qualify a density-dependent line table"))
     for (k,v) in optional
         haskey(physical_ports,k) || (physical_ports[k]=v)
     end
@@ -22,35 +69,9 @@ function l5_sol_sample(row)
         throw(ArgumentError("typed SOL sample inputs differ from its physical controls"))
     impurity=nothing
     if haskey(optional,"fz")
-        fz=optional["fz"]
-        0<=fz<1 || throw(ArgumentError("SOL impurity fraction must lie in [0,1)"))
-        table=F.Physics._impurity_cooling_table(optional["T"],optional["L"])
-        knots=first(table)
         mass=optional["mass"]
-        cells=s["cells"]
-        fraction=optional["rad_length"]
-        0<fraction<=1 || throw(ArgumentError("SOL radiating length fraction must lie in (0,1]"))
-        function impurity_power(i,te,ti,flux,area,ds,unit_W)
-            kelvin=te*F.BENCHMARK_EV/F.BENCHMARK_KB
-            log_knots,log_coefficients=table[2:3]
-            # Pick the interpolation segment on the real axis and retain the
-            # complex-step tangent used by the conservative sheath root solve.
-            coordinate=real(kelvin)
-            coefficient=if coordinate<first(knots)
-                exp(first(log_coefficients))*kelvin/first(knots)
-            elseif coordinate>=last(knots)
-                exp(last(log_coefficients))
-            else
-                j=searchsortedlast(knots,coordinate)
-                t=(log(kelvin)-log_knots[j])/(log_knots[j+1]-log_knots[j])
-                exp((1-t)*log_coefficients[j]+t*log_coefficients[j+1])
-            end
-            mach=.45+.55i/cells
-            density=flux*Edge.density_unit*s["volume_m3"]/(area*mach*Edge.bohm_sheath(te,ti;mass).sound_m_s)
-            radiating_fraction=clamp(i-cells*(1-fraction),0.,1.)
-            fz*density^2*coefficient*area*ds*radiating_fraction/unit_W
-        end
-        impurity=impurity_power
+        impurity=sol_impurity_emission(optional["fz"],optional["T"],optional["L"],mass,s["cells"],
+            optional["rad_length"],s["volume_m3"])
         ne=optional["ne"] isa Real ? optional["ne"] : last(optional["ne"])
         expected_flux=l5_sol_particle_rate(ne,physical_ports["power"],s["area_m2"],mass,s["cells"])
         oracle_same_si(expected_flux,s["ion_flux_density_s"]*Edge.density_unit*s["volume_m3"]) &&
@@ -64,8 +85,7 @@ function l5_sol_sample(row)
         fuel_mass_kg=get(optional,"mass",GK.MHD3D.M.DT_FUEL.effective_mass_kg))
     if impurity!==nothing
         knots=optional["T"]
-        maximum(solved.te)*F.BENCHMARK_EV/F.BENCHMARK_KB<=last(knots) ||
-            throw(ArgumentError("SOL electron temperature exceeds the declared atomic table"))
+        sol_emission_domain(solved.te .* F.BENCHMARK_EV ./ F.BENCHMARK_KB,knots,optional["rad_length"],optional["fz"])
     end
     expected=(impurity===nothing ? solved.radiated : solved.impurity_radiated)/power
     residual=max(solved.residual,abs(solved.power_in-solved.power_out)/solved.power_in,
@@ -82,18 +102,80 @@ function l5_sol_particle_rate(ne,power,area,mass,cells)
 end
 
 function l5_oracle_flux_tube(B,R,q,aspect,shear,mirror;points=17)
+    all(isfinite,(B,R,q,aspect,shear,mirror)) && B>0 && R>0 && q>0 && 0<=aspect<1 && mirror>=1 &&
+        points isa Integer && points>=3 && isodd(points) ||
+        throw(ArgumentError("resolved flux tube requires positive field and scale, finite mirror and an odd mesh"))
     θ=collect(range(-π,π;length=points))
     arc=R*q*θ
-    depth=1-inv(mirror)
+    # B is the central strength before the independent toroidal modulation.
+    # The ratio of the axial factor at the throat and midplane is M.
+    depth=mirror-1
     strength=B.*(1 .+ depth/2 .* (1 .- cos.(θ)))./(1 .+ aspect .* cos.(θ))
     gradient=B/(R*q).*(depth/2+aspect*(1+depth/2)).*sin.(θ)./(1 .+ aspect.*cos.(θ)).^2
     position=stack((R*cos(t),R*sin(t),0.) for t in θ)
-    curvature=cos.(θ)./R
-    geodesic=sin.(θ)./R
-    tilt=shear.*θ
-    metric=stack((1.,x,1+x*x) for x in tilt)
-    GK.FluxTubeGeometry(arc,position,strength,gradient,curvature,geodesic,-curvature,-geodesic,metric,
+    # Vacuum grad(log B) and curvature point in the same direction.
+    # Use the local major radius and a field-aligned Jacobian.
+    radius=R.*(1 .+ aspect.*cos.(θ))
+    curvature=-cos.(θ)./radius
+    geodesic=sin.(θ)./radius
+    metric=stack((1.,x*b,(1+x*x)*b^2) for (x,b) in zip(shear.*θ,strength./B))
+    GK.FluxTubeGeometry(arc,position,strength,gradient,curvature,geodesic,curvature,geodesic,metric,
         fill(shear/(R*q),points),GK.mirror_wells(strength))
+end
+
+# Electrostatic circular ballooning tube, zero pressure-gradient
+# correction to the metric. Coordinate theta is unwrapped: the shear
+# couples successive turns. Inflow at both ends vanishes for a localized
+# mode. The trace reports end amplitude to check the truncation.
+function circular_itg_mode(scales,R,q,epsilon,shear,R_Ln,R_LT,ky;
+        turns=3,cells_per_turn=32,nv=32,nmu=12,Te_Ti=1.0,geometry=:s_alpha)
+    all(isfinite,(R,q,epsilon,shear,R_Ln,R_LT,ky,Te_Ti)) && R>0 && q>0 && 0<epsilon<1 &&
+        ky>0 && turns>0 && isodd(turns) && cells_per_turn>=8 || throw(ArgumentError("invalid ballooning tube"))
+    n=turns*cells_per_turn
+    θ=[2π*((j-.5)/cells_per_turn-turns/2) for j=1:n]
+    # Concentric circular surfaces, geometric theta. Straight-field-line
+    # angle vartheta obeys d(vartheta)/d(theta)=sqrt(1-eps^2)/(1+eps*cos).
+    # Retain its *radial* derivative in the local shear as well as the
+    # poloidal field in arc length, |B|, curvature and grad log |B|.
+    root=sqrt(1-epsilon^2)
+    pitch=epsilon/(q*root)
+    normB=hypot(1.,pitch)
+    radius=R.*(1 .+epsilon.*cos.(θ))
+    B=scales.field_T*normB*R./radius
+    ds=q*root*R*normB
+    grad=B.*sin.(θ).*epsilon.*R./(ds.*radius)
+    angle=θ.+2 .*atan.(-epsilon.*sin.(θ),1 .+root.+epsilon.*cos.(θ))
+    tilt=shear.*angle.-epsilon.*R.*sin.(θ)./(root.*radius)
+    poloidal=pitch^2/(1+pitch^2)
+    normal=.-cos.(θ)./radius
+    tangent=sin.(θ)./(normB.*radius)
+    curvature=normal./normB^2 .- poloidal/(epsilon*R)
+    gradient=normal .+ poloidal*(1/root^2-shear)/(epsilon*R)
+    metric=stack((1.,x,x^2+b^2) for (x,b) in zip(tilt,root.*B./scales.field_T))
+    if geometry===:s_alpha
+        # Large-aspect-ratio, zero-beta s-alpha ordering (Dimits et al.,
+        # Phys. Plasmas 7, 969). Keep toroidal trapping in B(theta),
+        # use leading-order binormal scale and curvature drift. A
+        # concentric finite-aspect-ratio torus is a different benchmark.
+        ds=q*R
+        B=scales.field_T*R./radius
+        grad=B.*sin.(θ).*epsilon.*R./(ds.*radius)
+        metric=stack((1.,x,1+x^2) for x in shear.*θ)
+        curvature=gradient=.-cos.(θ)./R
+        tangent=sin.(θ)./R
+    elseif geometry!==:concentric
+        throw(ArgumentError("unknown circular equilibrium ordering"))
+    end
+    tube=GK.FluxTubeGeometry(ds.*θ,stack(((R+epsilon*R*cos(t)),0.,epsilon*R*sin(t)) for t in θ),B,grad,
+        curvature,tangent,gradient,tangent,metric,fill(shear/ds,n),GK.mirror_wells(B))
+    ratio=scales.gyroradius_m/R
+    ions=[GK.GKSpecies(1.,1.,1.,1.,-ratio*R_Ln,-ratio*R_LT,0.)]
+    mesh=GK.gk_phase_grid(tube,scales,ions;parallel_cells=nv,magnetic_moment_cells=nmu)
+    kin=GK.GKKinetics(mesh,ions;adiabatic_Te=Te_Ti)
+    spectrum=GK.ballooning_spectrum(kin,ky,ratio)
+    (;gamma_R_vti=real(spectrum.lambda)/ratio,omega_R_vti=-imag(spectrum.lambda)/ratio,
+        spectrum.residual,spectrum.end_fraction,spectrum.flr_error,
+        geometry=String(geometry),ky_rhoi=ky,turns,cells_per_turn,nv,nmu)
 end
 
 function l5_gk_sample(row)
@@ -120,7 +202,7 @@ function l5_gk_sample(row)
         ε=value("inverse_aspect_ratio",i,0.)
         ŝ=value("magnetic_shear",i,0.)
         mirror=controls["mirror_ratio"]
-        R>0 && q>0 && 0<=ε<1 && mirror>=1 || throw(ArgumentError("invalid local GK magnetic geometry"))
+        all(isfinite,(R,q,ε,ŝ,mirror)) && R>0 && q>0 && 0<=ε<1 && mirror>=1 || throw(ArgumentError("invalid local GK magnetic geometry"))
         tube=l5_oracle_flux_tube(B,R,q,ε,ŝ,mirror)
         T=SI.SI_BOLTZMANN_J_K*Ti; electron=SI.SI_BOLTZMANN_J_K*Te
         v=sqrt(T/mi); gyro=zi*SI.SI_ELEMENTARY_CHARGE_C*B/mi; ρ=v/gyro
@@ -133,7 +215,7 @@ function l5_gk_sample(row)
         grad_n=-value("R_over_Ln",i,rate*R)/R
         grad_T=-value("R_over_LT",i,rate*R)/R
         # A flat temperature profile has no measurable heat diffusivity.
-        iszero(grad_T) && (grad_T=-rate)
+        iszero(grad_T) && throw(DomainError(grad_T,"flat profile has no identifiable GK heat diffusivity"))
         ion=GK.NeoclassicalSpecies(mi,Int(zi),ni,T,grad_n,grad_T,ν)
         electrons=GK.NeoclassicalSpecies(me,-1,density,electron,grad_n,-rate,v_e)
         charge_deficit=density-zi*ni
@@ -165,7 +247,12 @@ function l5_gk_sample(row)
             ambipolar=abs(sum(flux))/max(maximum(abs,flux),floatmin())
         else
             neo=GK.ambipolar_transport(physical,neo_geom.coefficient)
-            χneo=classical+first(neo.heat_diffusivity_m2_s)
+            # The local toroidal approximation supplies q, r/R and R.
+            # The 1/nu orbit term and classical gyromotion do not include
+            # collisional finite-width banana and plateau conduction.
+            toroidal=all(k->haskey(ports,k),("safety_factor","inverse_aspect_ratio","major_radius"))
+            banana=toroidal && ε>0 ? GK.banana_plateau_transport(mi,T,gyro,ν,q,R,ε).chi : 0.
+            χneo=classical+banana+first(neo.heat_diffusivity_m2_s)
             ambipolar=neo.ambipolar_residual
         end
         scales=GK.GKScales(B,ρ,T,v,density)
@@ -182,7 +269,12 @@ function l5_gk_sample(row)
         defect=run.balance.relative_defect
         isfinite(χturb) && 0<=ambipolar<1e-8 && 0<=defect<1e-6 && run.numerical_floor_injection_J==0 ||
             throw(DomainError((χturb,ambipolar,defect),"L5 GK sample did not qualify"))
-        (;expected=χneo+max(0.,χturb),residual=max(defect,ambipolar),χneo,χturb)
+        # The measured heat flux can be counter-gradient. Only a positive
+        # signed total is representable by this passive shell conductance.
+        expected=χneo+χturb
+        isfinite(expected) && expected>0 ||
+            throw(DomainError((χneo,χturb),"signed heat transport is not a passive diffusivity"))
+        (;expected,residual=max(defect,ambipolar),χneo,χturb)
     end
     values_out=[shell(i) for i in 1:(isempty(widths) ? 1 : only(widths))]
     pack(name)=isempty(widths) ? getproperty(only(values_out),name) : getproperty.(values_out,name)

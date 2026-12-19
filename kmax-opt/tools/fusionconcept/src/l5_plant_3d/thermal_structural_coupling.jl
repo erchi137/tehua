@@ -121,7 +121,8 @@ function solid_thermal_mesh(grid::ThermalGrid,solid_cells)
     active=size(supplied)==grid.shape ? vec(supplied)[grid.cartesian_cells] : vec(supplied)
     length(active)==length(grid.volumes_m3) && any(active) ||
         throw(ArgumentError("invalid solid thermal mask"))
-    cells=findall(active)
+    # Fragments carry local thermal DOFs, never overlapping HEX8 solids.
+    cells=[c for c in findall(active) if grid.cell_index[grid.cartesian_cells[c]]==c]
     cartesian=CartesianIndices(grid.shape)
     node_cartesian=CartesianIndices(map(length,grid.edges_m));node_index=LinearIndices(node_cartesian)
     nodes=Matrix{Int}(undef,8,length(cells));used=falses(length(node_cartesian))
@@ -171,7 +172,7 @@ function evaluate_wall_fea(solid,thermal_solution,materials;
     pressure_directions=zeros(length(pressure_faces)),body_force=(x,e)->zeros(3),
     body_force_direction=nothing,thermal_direction=zeros(length(solid.grid.volumes_m3)),
     retain_stress_points=true,element_batch_size::Int=40_000,element_partition_ends=nothing,
-    direct_factor_budget_bytes::Int=0,equilibrate_direct::Bool=false,threaded_assembly=true)
+    direct_factor_budget_bytes::Int=0,equilibrate_direct::Bool=false,threaded_assembly=true,checkpoint=stage->nothing)
     thermal_solution.system.grid===solid.grid || throw(ArgumentError("thermal and structural grids differ"))
     n=length(solid.grid.volumes_m3)
     length(thermal_direction)==n && all(isfinite,thermal_direction) &&
@@ -181,6 +182,7 @@ function evaluate_wall_fea(solid,thermal_solution,materials;
     temperature=(x,e)->thermal_solution.temperature_K[solid.thermal_cells[e]]-reference_temperature_K
     temperature_direction=(x,dx,e)->thermal_direction[solid.thermal_cells[e]]
     thermal_tangent=any(!iszero,thermal_direction) ? temperature_direction : nothing
+    checkpoint("wall_assembly")
     system=assemble_elasticity(solid.mesh,materials;temperature,temperature_direction=thermal_tangent,
         body_force,body_force_direction,stiffness_direction=false,element_batch_size,element_partition_ends,
         threaded=threaded_assembly)
@@ -195,15 +197,24 @@ function evaluate_wall_fea(solid,thermal_solution,materials;
         accumulate_surface_load!(load,dload,solid.mesh,(face,);pressure=(x,e)->p,
             coordinate_direction,pressure_direction=(x,dx,e)->pressure_directions[i])
     end
-    solution=solve_elasticity(system,dirichlet;external_force=load,direct_factor_budget_bytes,equilibrate_direct)
+    checkpoint("wall_factorization")
+    solution=solve_elasticity(system,dirichlet;external_force=load,direct_factor_budget_bytes,equilibrate_direct,checkpoint,
+        coordinates=solid.mesh.coordinates)
+    checkpoint("wall_stress")
     evaluate_stress(u)=elastic_stress(solid.mesh,materials,u;temperature,retain_points=retain_stress_points,
         audit_body_force=body_force)
     stress=evaluate_stress(solution)
     balance=wall_force_balance(stress,solution,load)
     defect(a,u)=max(a.stress_equilibrium_relative_defect,a.net_force_relative_defect,u.relative_equilibrium_residual)
-    for _ in 1:2
+    iterative=solution.factor isa ElasticPCG
+    for _ in 1:(iterative ? 8 : 2)
+        checkpoint("wall_equilibrium")
         (isempty(solution.free) || defect(balance,solution)<1e-12) && break
-        correction=-(solution.factor\balance.residual[solution.free])
+        rhs=balance.residual[solution.free]
+        iszero(norm(rhs)) && break
+        # This is a correction to an already loaded wall. Its required absolute
+        # accuracy comes from the force scale used by the independent balance.
+        correction=-wall_force_correction(solution.factor,rhs,solution.equilibrium_force_scale;checkpoint)
         displacement=copy(solution.displacement_m)
         displacement[solution.free].+=correction
         reaction=compensated_product(system.K,displacement)-solution.force
@@ -216,12 +227,18 @@ function evaluate_wall_fea(solid,thermal_solution,materials;
         defect(trial_balance,trial)<defect(balance,solution) || break
         solution=trial;stress=trial_stress;balance=trial_balance
     end
-    (;solid,thermal_solution,materials,temperature,temperature_direction,system,solution,stress,
+    (;solid,thermal_solution,materials,reference_temperature_K,temperature,temperature_direction,system,solution,stress,
         external_force=load,external_force_direction=dload,thermal_direction,
         peak_von_mises_Pa=stress.peak_von_mises_Pa,worst_yield_margin=stress.worst_yield_margin,
         balance.stress_equilibrium_relative_defect,balance.net_force_relative_defect,
         omitted_physics=["plasticity, creep, fatigue and contact","unresolved curved-boundary staircase error"],
         full_physics_verified_net_gain=false)
+end
+
+wall_force_correction(factor,rhs,force_scale;checkpoint=stage->nothing)=factor\rhs
+function wall_force_correction(factor::ElasticPCG,rhs,force_scale;checkpoint=stage->nothing)
+    tolerance=min(0.1,1e-13force_scale/norm(rhs))
+    solve_elastic_pcg(factor,rhs,tolerance;checkpoint)
 end
 
 function wall_force_balance(stress,solution,surface_load)
@@ -244,26 +261,36 @@ function wall_point_observation(wall,point;cell_offset=0)
     nodes=wall.solid.mesh.cells[:,point.element]
     coordinates=wall.solid.mesh.coordinates[:,nodes]
     widths=vec(maximum(coordinates;dims=2)-minimum(coordinates;dims=2))
+    # A global force balance cannot establish the local material projection
+    # or the shear contribution at a stair-stepped material interface.
+    material=element_material(wall.materials,point.element)
+    dofs=hex_dofs(nodes)
+    fixed=findall(d->insorted(d,wall.solution.fixed),dofs)
     (;point.element,thermal_cell=cell+cell_offset,position_m=point.point_m,cell_widths_m=widths,
         point.stress_Pa,point.von_mises_Pa,temperature_K=wall.thermal_solution.temperature_K[cell],point.yield_margin,
-        constrained_stencil_dofs=count(d->insorted(d,wall.solution.fixed),hex_dofs(nodes)))
+        wall.reference_temperature_K,material.young_Pa,material.poisson,material.expansion_per_K,material.yield_Pa,
+        point.strain,point.elastic_strain,voigt_order="xx yy zz xy yz zx; engineering shear strain",
+        normal_strain_stress_floor_Pa=maximum(normal_strain_stress_floor(material,point.strain[i],point.strain[j])
+            for (i,j) in ((1,2),(1,3),(2,3))),
+        node_coordinates_m=collect.(eachcol(coordinates)),nodal_displacement_m=wall.solution.displacement_m[collect(dofs)],
+        constrained_stencil_dofs=length(fixed),fixed_local_dofs=collect(fixed),bbar=wall.system.bbar)
 end
 
 function evaluate_partitioned_wall(model,thermal,grid::PartitionedThermalGrid{ThermalGrid};
-    retain_stress_points=false)
+    retain_stress_points=false,checkpoint=stage->nothing)
     # Map the cell ranges onto the ordered HEX8 elements. Shared global node
     # IDs keep the same displacement and force balance on both sides of each cut.
     cells=model.solid.thermal_cells
     issorted(cells) || throw(ArgumentError("connected HEX8 partitions require ordered thermal cell indices"))
     ends=unique!(filter(>(0),[searchsortedlast(cells,last(part)) for part in grid.parts]))
     evaluate_wall_fea(model.solid,thermal,model.materials;
-        retain_stress_points,model.settings...,element_partition_ends=ends)
+        retain_stress_points,model.settings...,element_partition_ends=ends,checkpoint)
 end
 
 function evaluate_partitioned_wall(models,thermal,grid::PartitionedThermalGrid{Nothing};
         workers::Int=parse(Int,get(ENV,"L5_FEA_WORKERS",string(Threads.nthreads()))),
         heavy_workers::Int=parse(Int,get(ENV,"L5_FEA_HEAVY_WORKERS",string(min(2,Threads.nthreads())))),
-        heavy_elements::Int=40_000,retain_displacements=false)
+        heavy_elements::Int=30_000,retain_displacements=false)
     workers>0 && heavy_workers>0 && heavy_elements>=0 || throw(ArgumentError("invalid wall FEA worker limits"))
     workers=min(workers,Threads.nthreads(),length(models))
     length(models)==length(grid.parts) || throw(DimensionMismatch("partitioned HEX8 models differ from thermal parts"))
@@ -293,17 +320,35 @@ function evaluate_partitioned_wall(models,thermal,grid::PartitionedThermalGrid{N
         next_heavy=Threads.Atomic{Int}(1)
         next_light=Threads.Atomic{Int}(heavy_count+1)
         errors=Vector{Any}(nothing,length(models))
+        # Surface the first failed part immediately. A batch timeout must
+        # not hide a residual that has already been measured.
+        failed=Threads.Atomic{Bool}(false)
         function drain(queue,stop)
-            while true
+            while !failed[]
                 job=Threads.atomic_add!(queue,1)
                 job>stop && break
                 i=order[job]
                 try
                     solved[i]=solve_part(i)
+                    if sizes[i]>heavy_elements
+                        println("wall part=",i," free=",solved[i].free_equilibrium_relative_defect,
+                            " force=",solved[i].net_force_relative_defect)
+                        flush(stdout)
+                    end
                 catch err
+                    failed[]=true
                     errors[i]=err
+                    println(stderr,"wall part=",i," failed: ",sprint(showerror,err))
+                    flush(stderr)
                 end
             end
+        end
+        # A single large body must pass factor admission without competing
+        # with the independent target factorizations for the same memory.
+        if heavy_count==1
+            GC.gc(true)
+            drain(next_heavy,heavy_count)
+            GC.gc(true)
         end
         @sync for worker in 1:workers
             Threads.@spawn begin

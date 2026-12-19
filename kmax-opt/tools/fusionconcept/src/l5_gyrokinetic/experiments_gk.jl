@@ -32,21 +32,25 @@ function landau_damping(; velocity_cells=256, dt=0.025)
     weight = exp.(-v .^ 2 ./ 2)
     weight ./= sum(weight)
     u = sqrt.(weight)
+    landau_rank_one(v,u,k,k^2,dt,maxwellian_landau_root(k))
+end
+
+function landau_rank_one(v,u,k,polarization,dt,reference)
     z = complex.(u)
     stream = -im .* k .* v
     # Sherman–Morrison solve for the implicit midpoint streaming update
     # with the same rank-one field closure as the flux-tube operator.
     inverse_stream = inv.(1 .- (dt / 2) .* stream)
-    correction = (dt / (2k^2)) .* inverse_stream .* stream .* u
+    correction = (dt / (2polarization)) .* inverse_stream .* stream .* u
     denominator = 1 - dot(u, correction)
-    fields = Float64[real(dot(u, z)) / k^2]
+    fields = Float64[real(dot(u, z)) / polarization]
     for _ in 1:ceil(Int, 30 / dt)
         middle = inverse_stream .* z
         middle .+= correction .* (dot(u, middle) / denominator)
         z .= 2middle .- z
-        push!(fields, real(dot(u, z)) / k^2)
+        push!(fields, real(dot(u, z)) / polarization)
     end
-    reference = maxwellian_landau_root(k)
+
     peaks = [j for j in 2:length(fields)-1 if 8 < (j - 1) * dt < 27 &&
         abs(fields[j - 1]) < abs(fields[j]) && abs(fields[j]) > abs(fields[j + 1])]
     peak_times, peak_values = Float64[], Float64[]
@@ -122,11 +126,14 @@ end
 
 function sample_tube(t, stride)
     stride == 1 && return t
-    i = 1:stride:length(t.arc_m)
+    sample_tube(t,1:stride:length(t.arc_m))
+end
+
+function sample_tube(t,i::AbstractRange{Int})
     FluxTubeGeometry(t.arc_m[i], t.position_m[:,i], t.strength_T[i],
         t.parallel_gradient_T_m[i], t.normal_curvature_m_inv[i], t.geodesic_curvature_m_inv[i],
         t.radial_log_strength_m_inv[i], t.binormal_log_strength_m_inv[i],
-        t.contravariant_metric[:,i], t.shear_m_inv[i], mirror_wells(t.strength_T[i]))
+        t.contravariant_metric[:,i], t.shear_m_inv[i], mirror_wells(t.strength_T[i]),t.seam_rotation_rad)
 end
 
 function benchmark_g_kinetics(tube, scales; fine)
@@ -330,7 +337,7 @@ function benchmark_g_neoclassical(case, parameters, scales, coefficient; fine)
     parallel = bootstrap_response(tube,physical,radial.electric_field_V_m;
         pitch_cells=fine ? 16 : 12, energy_cells=fine ? 16 : 12)
     (; radial.electric_field_V_m, radial.ambipolar_residual, radial.heat_diffusivity_m2_s,
-        radial.particle_diffusivity_m2_s, parallel.current_A_m2, parallel.linear_residual,
+        radial.particle_diffusivity_m2_s, parallel.current_A_m2, parallel.linear_residual, parallel.quadrature,
         seam_distance_m=norm(tube.position_m[:,end]-tube.position_m[:,1]))
 end
 

@@ -83,7 +83,7 @@ function k_prepare_hardware(design,library,open;
     max_target_channel_pitch_m=Inf,maximum_axial_target_bay_span_m=Inf,transverse_lattice_m=0.,
     axial_vessel_cooling_azimuths=0,axial_vessel_maximum_length_m=.65,axial_vessel_cap_radii_m=(),
     axial_source_cooling=false,source_header_speeds=(;blanket=.52,target=5.5),
-    expansion_mounts::Bool=false,
+    expansion_mounts::Bool=false,closed_support_half_width_m=.1525,
     closed_limiter=(;minor_radius_bounds_m=(.48,.73),half_height_m=.20))
     g=design.mapping.geometry
     expansion_mounts && !(open && axial_source_cooling) &&
@@ -191,7 +191,7 @@ function k_prepare_hardware(design,library,open;
         sn,cs=sincos(design.port_phase_rad)
         port_rays=((;axis=(cs,sn,0.),window=(entrance+.05,entrance+radial["shield_m"]-.05),
             radius_m=design.port_radius_m),)
-        (;support_half_width_m=.1525,support_alignment=:poloidal_normal,port_rays)
+        (;support_half_width_m=closed_support_half_width_m,support_alignment=:poloidal_normal,port_rays)
     end
     warm_layout=(;conductivity_W_m_K=Dict("armour"=>145.,"breeder"=>22.,"shield"=>20.,"steel"=>28.),
         elastic_materials=Dict("armour"=>armor,"breeder"=>steel,"shield"=>steel,"steel"=>steel),
@@ -218,7 +218,9 @@ function k_prepare_hardware(design,library,open;
 end
 
 function k_candidate(hardware,plasma,coordinates,open;
-    hybrid_cells=(12,12,24),hybrid_steps=96,hybrid_markers=96)
+    hybrid_cells=open ? (12,12,24) : L5Full.closed_burn_grid(0).hybrid_cells,
+    hybrid_steps=96,hybrid_markers=96,closed_temperature_scale=1.,closed_window_doublings=8,
+    closed_axis_density_m3=4.8e19,refrigerator="legacy_295",settling_duration_s=nothing)
     (;inlet_K,target_velocity_m_s,blanket_velocity_m_s)=coordinates
     layout=hardware.plant.warm_layout.layout
     vessel_velocity=get(coordinates,:vessel_velocity_m_s,nothing)
@@ -232,14 +234,18 @@ function k_candidate(hardware,plasma,coordinates,open;
         merge(passage,(;inlet_K,parameters=merge(passage.parameters,(;mean_velocity_m_s=velocity))))
     end
     warm_layout=merge(hardware.plant.warm_layout,(;layout=merge(layout,(;passages))))
-    cold=get(hardware.mapping.geometry["magnet_engineering"],"operating_temperature_K",4.5)
+    cooling=L5Full.FusionConceptStage01.benchmark_refrigerator(hardware.mapping.magnet,
+        hardware.mapping.geometry["magnet_engineering"],refrigerator)
+    if !hasproperty(hardware.mapping.magnet,:lead_W)
+        cold=get(hardware.mapping.geometry["magnet_engineering"],"operating_temperature_K",4.5)
+        cooling=merge(cooling,(;cold_temperature_K=cold))
+    end
     parameters=(;reduce_thermal_fill=true,retain_wall_stress_points=false,
         fuel_parameters=(;residence_s=(.1,600.,1800.,650.),permeation_s_inv=ntuple(_->1e-8,5)),
         fuel_horizon_s=31_557_600.,power_services=(;wall_plug_efficiency=.5,pump_efficiency=.75,
-            cold_static_heat_W=hardware.mapping.magnet.cold_static_W,cold_temperature_K=cold,
-            ambient_temperature_K=295.,cryogenic_second_law_efficiency=.25,
+            cooling...,
             tritium_processing_W=1e4,vacuum_W=2e4,utilities_W=4e4))
-    plant=(;warm_layout,parameters,coolant_field=:vacuum)
+    plant=(;warm_layout,parameters,coolant_field=:vacuum,refrigerator)
     if open
         dec_stages=(;collector_voltage_V=[25e3,125e3,400e3,900e3,1.5e6],stage_transmission=ones(5),
             secondary_loss_eV_per_ion=zeros(5),dc_ac_efficiency=1.)
@@ -247,19 +253,35 @@ function k_candidate(hardware,plasma,coordinates,open;
     end
     g=hardware.mapping.geometry
     extent=open ? g["length_m"]/2 : 2π*g["major_radius_m"]
-    startup=open ? plasma : merge(plasma,Dict("axis_density_m3"=>4.8e19,"edge_density_fraction"=>.97,
+    startup=open ? plasma : merge(plasma,Dict("axis_density_m3"=>closed_axis_density_m3,"edge_density_fraction"=>.97,
         "initial_electron_axis_eV"=>2300.,"initial_electron_edge_eV"=>2125.,
         "initial_ion_axis_eV"=>2600.,"initial_ion_edge_eV"=>2400.,"reservoir_eV"=>2000.))
+    if !open && closed_temperature_scale!=1
+        for key in ("initial_electron_axis_eV","initial_electron_edge_eV","initial_ion_axis_eV",
+                "initial_ion_edge_eV","reservoir_eV")
+            startup[key]*=closed_temperature_scale
+        end
+    end
     hybrid=L5Full.benchmark_k_hybrid_inputs(hardware,startup;cells=hybrid_cells,duration_s=3e-7,steps=hybrid_steps,
         markers=hybrid_markers,seed=218373,exterior_temperature_eV=open ? 20. : startup["reservoir_eV"],
         exterior_padding_cells=open ? 0 : 1).parameters
     terminal_hybrid=(;open_seed_fraction=.42,connection_step_m=.025,open_trace_points=65,
         normalized_duration=open ? 48. : 384.,normalized_maximum_step=.05,
         closed_maximum_turns=52,closed_half_steps=64)
+    if !open
+        R,Z=hardware.axis_seed_RZ_m
+        B=norm(L5Full.shared_magnetic_field(L5Full.shared_reactor_field(hardware.assembly),(R,0.,Z)))
+        isfinite(B) && B>0 || throw(ArgumentError("closed candidate kinetic clock requires its vacuum anchor field"))
+        duration=terminal_hybrid.normalized_duration*L5Full.Edge.masses[1]/(L5Full.Edge.e_C*B)
+        settling=something(settling_duration_s,duration/2)
+        isfinite(settling) && settling>=0 || throw(ArgumentError("invalid closed kinetic settling duration"))
+        terminal_hybrid=merge(terminal_hybrid,(;surface_angular_cells=(4,4),physical_duration_s=duration,common_window_doublings=closed_window_doublings,imex_clock=true,
+            settling_duration_s=settling))
+    end
     kinetics=(;terminal_hybrid,kinetic_stride=open ? 4 : 32,neoclassical_stride=open ? 1 : 32,
-        parallel_cells=open ? 8 : 4,magnetic_moment_cells=open ? 4 : 3,pitch_cells=open ? 24 : 12,
+        parallel_cells=open ? 8 : 12,magnetic_moment_cells=open ? 4 : 3,pitch_cells=open ? 24 : 12,
         bootstrap_pitch_cells=8,bootstrap_energy_cells=8,perpendicular_modes=L5Full.GK.PerpendicularModes(1,.55,.65),
-        amplitude=1e-6,extend_until_stationary=open)
+        amplitude=1e-6,imex=!open,extend_until_stationary=open,open_parallel_circuit=open)
     energies_keV=[80.,600.,3500.]
     alpha_mass=L5Full.GK.Coils.ALPHA_3P5MEV.mass_kg
     speed=sqrt.(2L5Full.Edge.keV_J.*energies_keV./alpha_mass)
@@ -268,6 +290,9 @@ function k_candidate(hardware,plasma,coordinates,open;
     a=hardware.assembly;core=a.geometry.solids[a.plasma_boundary]
     radial_area_m2=open ? L5Full.axisymmetric_side_area(core) : core.area_m2
     support=merge(hardware.burn.support,(;radial_area_m2,connection_length_m=extent))
+    if open
+        support=merge(support,(;radial_boundary_law=:axial_funded_effusion))
+    end
     # The installed footprints set expansion. Its free numerical factor must
     # remain zero so the thermal faces receive the exact kinetic target power.
     controls=[coordinates.fuel,coordinates.neutral_puff,coordinates.ash_exhaust,0.,
@@ -282,7 +307,15 @@ function k_candidate(hardware,plasma,coordinates,open;
         "common Hybrid grid and initial marker cohort at both thermal and transport fidelities",
         L5Full.K_WALL_STRUCTURAL_LIMITATION]
     open || push!(limitations,"closed topology uses a declared low-beta startup profile and a finite kinetic observation")
-    merge(hardware,(;mapping,plant,mhd=NamedTuple(),hybrid,kinetics,orbit,burn,limitations,mainline_plasma=startup))
+    result=merge(hardware,(;mapping,plant,mhd=NamedTuple(),hybrid,kinetics,orbit,burn,limitations,mainline_plasma=startup))
+    open && return result
+    subject=L5Full.Receipts.portable_mhd((;alpha_electron_drag="stix_low_speed_v1",refrigerator,cooling,coordinates,coordinate_vector=collect(values(coordinates)),geometry_sha256=a.geometry_sha256,startup,controls,
+        hybrid_duration_s=hybrid.duration_s,kinetic_duration_s=terminal_hybrid.physical_duration_s,
+        kinetic_settling_duration_s=terminal_hybrid.settling_duration_s,common_window_doublings=terminal_hybrid.common_window_doublings,
+        burn_duration_s=burn.window.duration,burn.measurement_start_s,burn.terminal_impurities,
+        support_half_width_m=warm_layout.winding_support.support_half_width_m,
+        sol_launches=burn.closed_sol.launches_m,hybrid_seed=hybrid.seed,orbit_seed=orbit.seed))
+    merge(result,(;closed_refinement_subject=subject))
 end
 
 function k_search_bounds(open,basis)
@@ -313,10 +346,17 @@ function k_search_bounds(open,basis)
         target_endcap_m=(.0005,.0005,.004),target_banks=(1.,8.,8.))
 end
 
-function k_production_declarations(seed_path,winding_path;prepare_hardware=k_prepare_hardware,
-    open_target_layout=true,open_vessel_search=false,open_vessel_maximum_length_m=.65,
+function k_production_declarations(seed_path,winding_path;prepare_hardware=k_prepare_hardware,refrigerator="legacy_295",
+    open_target_layout=true,open_vessel_search=false,open_vessel_maximum_length_m=.65,partition_open_targets=false,
     axial_vessel_endpoint_refinement_m=nothing,axial_vessel_cap_radii_m=(),axial_source_cooling=false,
-    expected_winding_sha256=nothing)
+    expected_winding_sha256=nothing,core_radius_m=.4125,closed_temperature_scale=1.,closed_axis_density_m3=4.8e19,
+    settling_duration_s=nothing,closed_window_doublings::Int=8)
+    0<=closed_window_doublings<=12 || throw(ArgumentError("invalid closed transport window extension"))
+    refrigerator in ("legacy_295","magnet_rated_v1") || throw(ArgumentError("unknown K refrigerator"))
+    all(x->isfinite(x) && x>0,(core_radius_m,closed_temperature_scale,closed_axis_density_m3)) ||
+        throw(ArgumentError("positive finite core radius, startup temperature scale and density required"))
+    (partition_open_targets || axial_source_cooling) && (!open_target_layout || axial_vessel_endpoint_refinement_m!==nothing) &&
+        throw(ArgumentError("independent target grids need segmented blocks and cannot omit requested vessel endpoint planes"))
     open_vessel_search && !open_target_layout &&
         throw(ArgumentError("the vessel search uses the segmented open target layout"))
     N=L5Full.Neutronics
@@ -359,7 +399,7 @@ function k_production_declarations(seed_path,winding_path;prepare_hardware=k_pre
                     coil_shape_modes_m,inboard_vessel_gap=axial_source_cooling,neutron_materials...)
             else
                 L5Full.benchmark_k_closed_excitation(basis,winding,library,current_scale;settings,seed_number=174401,
-                    core_radius_m=.4125,blanket_thickness_m,shield_thickness_m,coil_poloidal_clearance_delta_m=winding_shape_m,
+                    core_radius_m,blanket_thickness_m,shield_thickness_m,coil_poloidal_clearance_delta_m=winding_shape_m,
                     coil_shape_modes_m,neutron_materials...)
             end
             (;armor_m,backing_m,channels,roof_m,rib_m,target_endcap_m,target_banks)=physical
@@ -377,9 +417,14 @@ function k_production_declarations(seed_path,winding_path;prepare_hardware=k_pre
             end
             hardware=prepare_hardware(built,library,open;armor_m,backing_m,channels=round(Int,channels),
                 roof_m,rib_m,target_endcap_m,target_banks=round(Int,target_banks),layout...)
-            k_candidate(hardware,plasma,physical,open;hybrid_numerics...)
+            candidate=k_candidate(hardware,plasma,physical,open;
+                closed_temperature_scale,closed_axis_density_m3,refrigerator,settling_duration_s,closed_window_doublings,hybrid_numerics...)
+            open && return candidate
+            closed_refinement_design=r->k_candidate(hardware,plasma,physical,false;r.hybrid_cells,r.hybrid_steps,
+                r.hybrid_markers,closed_temperature_scale,closed_axis_density_m3,refrigerator,settling_duration_s,closed_window_doublings)
+            merge(candidate,(;closed_refinement_design,closed_refinement_coordinates=Tuple(x)))
         end
-        (;family,design,coordinate_names,coordinates=[b[2] for b in values(bounds)],
+        (;family,design,refrigerator,coordinate_names,coordinates=[b[2] for b in values(bounds)],
             lower=[b[1] for b in values(bounds)],upper=[b[3] for b in values(bounds)])
     end
     fidelities=map((0,2),(120,240),(.36,.26),(.36,.16),(2,4),(1,2),(51_200,204_800)) do level,steps,spacing,closed_spacing,core_cells,support_layers,histories
@@ -393,12 +438,36 @@ function k_production_declarations(seed_path,winding_path;prepare_hardware=k_pre
         if axial_vessel_endpoint_refinement_m!==nothing
             plant=merge(plant,(;axial_vessel_endpoint_refinement_m))
         end
-        if axial_source_cooling
-            plant=merge(plant,(;partition_open_targets=true))
+        if axial_source_cooling || partition_open_targets
+            plant=merge(plant,(;partition_open_targets=true,
+                open_wall_direct_factor_budget_bytes=parse(Int,get(ENV,"L5_FEA_BODY_FACTOR_BYTES","0"))))
         end
-        (;burn,plant,neutronics=(;histories),closed_burn)
+        (;burn,plant,neutronics=(;histories),closed_burn,qualify_closed_surface=level==2)
     end
     (;seeds=collect(families),fidelities=collect(fidelities))
+end
+
+function k_closed_installation(path)
+    c=TOML.parsefile(path)
+    fields=("emitting_radius_m","closed_temperature_scale","closed_axis_density_m3",
+        "limiter_inner_m","limiter_outer_m","limiter_half_height_m","support_half_width_m")
+    required=(fields...,"winding_file_sha256")
+    settling=get(c,"settling_duration_s",nothing)
+    all(k->haskey(c,k),required) && all(k->k in required || k=="settling_duration_s",keys(c)) &&
+        all(k->c[k] isa Real && !(c[k] isa Bool) && isfinite(c[k]) && c[k]>0,fields) &&
+        (settling===nothing || settling isa Real && !(settling isa Bool) && isfinite(settling) && settling>=0) &&
+        c["winding_file_sha256"] isa String && occursin(r"^[0-9a-f]{64}$",c["winding_file_sha256"]) ||
+        throw(ArgumentError("incomplete or invalid closed installation declaration"))
+    bounds=(c["limiter_inner_m"],c["limiter_outer_m"])
+    first(bounds)<.55<last(bounds) || throw(ArgumentError("limiter bounds exclude the SOL launches"))
+    limiter=(;minor_radius_bounds_m=bounds,half_height_m=c["limiter_half_height_m"])
+    function installed(design,library,axial;kwargs...)
+        k_prepare_hardware(design,library,axial;kwargs...,closed_limiter=limiter,
+            closed_support_half_width_m=c["support_half_width_m"])
+    end
+    (;prepare_hardware=installed,expected_winding_sha256=c["winding_file_sha256"],
+        core_radius_m=c["emitting_radius_m"],closed_temperature_scale=c["closed_temperature_scale"],
+        closed_axis_density_m3=c["closed_axis_density_m3"],settling_duration_s=settling)
 end
 
 function k_production_declarations_from_environment(environment=ENV)
@@ -406,7 +475,12 @@ function k_production_declarations_from_environment(environment=ENV)
     all(k->!isempty(get(environment,k,"")),keys) || throw(ArgumentError("declare Benchmark K seed and winding input files"))
     refinement=get(environment,"L5_BENCHMARK_K_VESSEL_ENDPOINT_REFINEMENT_M","")
     cap_radii=get(environment,"L5_BENCHMARK_K_VESSEL_CAP_RADII_M","")
-    k_production_declarations(environment[keys[1]],environment[keys[2]];
+    installation=get(environment,"L5_BENCHMARK_K_CLOSED_INSTALLATION","")
+    options=isempty(installation) ? NamedTuple() : k_closed_installation(installation)
+    k_production_declarations(environment[keys[1]],environment[keys[2]];options...,
+        closed_window_doublings=parse(Int,get(environment,"L5_BENCHMARK_K_CLOSED_WINDOW_DOUBLINGS","8")),
+        refrigerator=get(environment,"L5_BENCHMARK_K_REFRIGERATOR","legacy_295"),
+        partition_open_targets=parse(Bool,get(environment,"L5_BENCHMARK_K_PARTITION_OPEN_TARGETS","false")),
         open_vessel_search=parse(Bool,get(environment,"L5_BENCHMARK_K_OPEN_VESSEL_SEARCH","false")),
         open_vessel_maximum_length_m=parse(Float64,get(environment,"L5_BENCHMARK_K_OPEN_VESSEL_MAXIMUM_LENGTH_M","0.65")),
         axial_vessel_endpoint_refinement_m=isempty(refinement) ? nothing : parse(Float64,refinement),

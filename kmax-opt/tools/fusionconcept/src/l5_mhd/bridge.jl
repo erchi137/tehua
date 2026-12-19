@@ -47,8 +47,16 @@ portable_mhd(x::Symbol) = string(x)
 portable_mhd(::Nothing) = "not_available"
 portable_mhd(x) = x
 
-canonical_toml(x) = sprint(io -> TOML.print(io,portable_mhd(x);sorted=true))
-payload_sha256(x) = bytes2hex(sha256(canonical_toml(x)))
+function canonical_toml_bytes(x)
+    # In Julia 1.10 SHA.update! checks aliasing for every 64-byte block.
+    # For a String's CodeUnits this can rehash the entire immutable string
+    # on every check. Keep the identical TOML in an owned byte vector.
+    io=IOBuffer()
+    TOML.print(io,portable_mhd(x);sorted=true)
+    take!(io)
+end
+canonical_toml(x) = String(canonical_toml_bytes(x))
+payload_sha256(x) = bytes2hex(sha256(canonical_toml_bytes(x)))
 
 function write_mhd_receipt(path,payload)
     body = canonical_toml(payload)

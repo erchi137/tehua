@@ -166,8 +166,9 @@ function _observation_upstream_bounded(candidate,source,samples)
             status in ("exact","analytic_identity") ||
                 (status=="bounded" && all(s->get(get(get(s.operator_traces,id,Dict()),
                     "model_output_uncertainty",Dict()),"status","")=="bounded",samples)) || return false
-        elseif op.kind ∉ (:input_data,:time) &&
-                !(op.kind==:ast && all(n->n.op in _SEM_EXACT_AST_OPS,values(op.ast)))
+        elseif op.kind ∉ (:input_data,:time,:state) &&
+                !(op.kind==:ast && all(n->n.op in _SEM_EXACT_AST_OPS ||
+                    n.op in _SEM_EXACT_DOMAIN_PREDICATE_OPS,values(op.ast)))
             return false
         end
         all(admissible,get(parents,id,()))
@@ -211,7 +212,10 @@ function _physical_observation(candidate,compilation,samples,spec,unit)
             :shell_toroidal_diagnostic=>_TOROIDAL_DIAGNOSTIC_UNITS,
             :shell_toroidal_3d_diagnostic=>_TOROIDAL_DIAGNOSTIC_UNITS,
             :shell_toroidal_vacuum_diagnostic=>_TOROIDAL_DIAGNOSTIC_UNITS,
-            :shell_sol_fraction=>_SOL_DIAGNOSTIC_UNITS,
+            :shell_sol_fraction=>_SOL_DIAGNOSTIC_UNITS,:shell_density_sol=>_SOL_DIAGNOSTIC_UNITS,
+            :shell_recycled_sol=>_RECYCLED_SOL_UNITS,:shell_recycled_loss=>_RECYCLED_SOL_UNITS,
+            :shell_reactive_sol=>_H_SOL_UNITS,:shell_reactive_loss=>_H_SOL_UNITS,
+            :shell_hydrogen_sol=>_H_SOL_UNITS,:shell_hydrogen_loss=>_H_SOL_UNITS,
             :shell_sol_state_for_fraction=>_SOL_DIAGNOSTIC_UNITS),op.ast[op.root].op,Dict{String,String}())
         haskey(diagnostics,diagnostic) || throw(ArgumentError("unregistered physical diagnostic $diagnostic"))
         parse_si_unit(diagnostics[diagnostic])
@@ -242,7 +246,28 @@ function _physical_observation(candidate,compilation,samples,spec,unit)
         Float64(v)*factor*multiplier
     end
     uncertainty=get(spec,"uncertainty",nothing)
-    bounds=if uncertainty isa AbstractDict
+    bounds=if get(spec,"trace_pitch_interval",false)
+        op.kind==:ast && op.ast[op.root].op==:shell_toroidal_3d_diagnostic &&
+            unit=="1" && diagnostic===nothing && uncertainty===nothing && multiplier==1 ||
+            throw(ArgumentError("invalid traced edge pitch observation"))
+        complete=all(s->haskey(s.operator_traces[src],op.root*".edge_pitch_lower"),samples)
+        !complete ? nothing : map(samples,nominal) do sample,value
+            trace=sample.operator_traces[src]
+            lo=trace[op.root*".edge_pitch_lower"]
+            hi=trace[op.root*".edge_pitch_upper"]
+            all(isfinite,(lo,hi)) && 0<=lo<=value<=hi || throw(DomainError(value,"invalid pitch range"))
+            ModelInterval(lo,hi)
+        end
+    elseif haskey(spec,"sample_envelope")
+        edges=spec["sample_envelope"]
+        length(edges)==2 && uncertainty===nothing || throw(ArgumentError("invalid observation envelope"))
+        lo,hi=map(edges) do edge
+            _physical_observation(candidate,compilation,samples,
+                Dict("source"=>edge,"basis"=>spec["basis"]),unit).nominal
+        end
+        all(lo .<= nominal .<= hi) || throw(DomainError(nominal,"observation outside its sampled envelope"))
+        ModelInterval.(lo,hi)
+    elseif uncertainty isa AbstractDict
         _model_observation_bounds(nominal,uncertainty,unit)
     elseif op.kind in (:input_data,:ast)
         model_error=get(op.metadata,"semantic_model_error",nothing)
@@ -255,7 +280,12 @@ function _physical_observation(candidate,compilation,samples,spec,unit)
         nothing
     end
     upstream_bounded=bounds!==nothing || _observation_upstream_bounded(candidate,src,samples)
-    (nominal=nominal,bounds=bounds,upstream_bounded=upstream_bounded,source=src*"."*something(diagnostic,port))
+    # A prescribed scalar with a singleton enclosure contributes no
+    # within-scenario spread. It can coexist with sampled states without
+    # dropping a nonzero interval, or treating a fitted output as fixed.
+    fixed_input=op.kind==:input_data && measure===nothing && bounds!==nothing &&
+        all(i->bounds[i].lo==nominal[i]==bounds[i].hi,eachindex(nominal))
+    (nominal=nominal,bounds=bounds,upstream_bounded=upstream_bounded,fixed_input=fixed_input,source=src*"."*something(diagnostic,port))
 end
 
 function _model_observation_bounds(nominal, error, unit)
@@ -312,6 +342,9 @@ function _constraint_record(c,candidate,compilation,samples,specs)
     _verify_physical_card_bindings(c,candidate,compilation,specs)
     observations=Dict(k=>_physical_observation(candidate,compilation,samples,specs[k],required_units[k]) for k in required)
     record["observation_sources"]=Dict(k=>observations[k].source for k in required)
+    unavailable=filter(k->observations[k].bounds===nothing,required)
+    isempty(unavailable) || (record["unbounded_observations"]=unavailable)
+    c.output_factor===nothing && (record["model_error_bound_missing"]=true)
     for key in sort!(collect(keys(c.domain)))
         lo,hi=c.domain[key]
         for (i,v) in enumerate(observations[key].nominal)
@@ -337,7 +370,13 @@ function _constraint_record(c,candidate,compilation,samples,specs)
         push!(margins,ConstraintMargin(c.id,metric,threshold,upper ? threshold-metric : metric-threshold,c.unit))
         all(k->observations[k].bounds!==nothing,required) && c.output_factor!==nothing || continue
         box=Dict(k=>observations[k].bounds[i] for k in required)
-        all(k->c.domain[k][1]<=box[k].lo<=box[k].hi<=c.domain[k][2],keys(c.domain)) || continue
+        if !all(k->c.domain[k][1]<=box[k].lo<=box[k].hi<=c.domain[k][2],keys(c.domain))
+            invalid=get!(record,"interval_outside_domain",String[])
+            for k in sort!(collect(keys(c.domain)))
+                c.domain[k][1]<=box[k].lo<=box[k].hi<=c.domain[k][2] || k in invalid || push!(invalid,k)
+            end
+            continue
+        end
         b=try
             _interval(predict(box))*c.output_factor
         catch err
@@ -357,7 +396,8 @@ function _constraint_record(c,candidate,compilation,samples,specs)
     m=margins[i]
     bounded=length(lower)==length(samples)
     upstream_bounded=all(k->observations[k].upstream_bounded,required)
-    record["discrete_samples_eligible"]=upstream_bounded && all(k->observations[k].bounds===nothing,required) &&
+    record["discrete_samples_eligible"]=upstream_bounded && !isempty(unavailable) &&
+        all(k->observations[k].bounds===nothing || observations[k].fixed_input,required) &&
         c.output_factor!==nothing && c.output_factor.lo==c.output_factor.hi==1.0
     worst=bounded ? min(m.margin,minimum(lower)) : "unknown"
     status=violates(m.margin) ? "not_met" : bounded && !violates(worst) ? "met" : "unknown"

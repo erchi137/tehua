@@ -78,16 +78,19 @@ function benchmark_k_sector_limiter_bays(design;minor_radius_bounds_m,launch_min
     benchmark_k_closed_target_bays(design.assembly,bays)
 end
 
-function benchmark_k_bind_closed_targets(design,target,target_passages,library;closed_sol,kwargs...)
-    design.mapping.geometry["metric"]=="toroidal" || throw(ArgumentError("toroidal targets require a closed reactor"))
-    bound=benchmark_k_bind_target_layout(design,target,target_passages,library;target_area_m2=target.area_m2,kwargs...)
-    blocks=map(eachindex(target.backings)) do i
+function closed_target_blocks(target)
+    map(eachindex(target.backings)) do i
         backing_region=target.backings[i].host_region
         regions=(target.target_patches[2i-1].region,backing_region,target.target_patches[2i].region)
         envelope=target.assembly.closed_target.envelopes[i]
         (;regions,backing_region,envelope)
     end
-    warm_layout=merge(bound.plant.warm_layout,(;closed_target_blocks=blocks))
+end
+
+function benchmark_k_bind_closed_targets(design,target,target_passages,library;closed_sol,kwargs...)
+    design.mapping.geometry["metric"]=="toroidal" || throw(ArgumentError("toroidal targets require a closed reactor"))
+    bound=benchmark_k_bind_target_layout(design,target,target_passages,library;target_area_m2=target.area_m2,kwargs...)
+    warm_layout=merge(bound.plant.warm_layout,(;closed_target_blocks=closed_target_blocks(target)))
     merge(bound,(;plant=merge(bound.plant,(;warm_layout)),burn=merge(bound.burn,(;closed_sol))))
 end
 

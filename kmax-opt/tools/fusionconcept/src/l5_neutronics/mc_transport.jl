@@ -261,9 +261,10 @@ const TRANSPORT_GLOBAL_OBSERVABLES = (:source_eV,:known_nuclear_Q_eV,:neutron_he
     :sampled_resonance_collisions,:source_unintercepted,:history_truncations,:untransported_photon_eV,
     :source_uncollided,:free_gas_elastic_collisions,:thermal_elastic_heat_correction_eV,
     :free_gas_endpoint_continuations,:free_gas_target_speed_tail_bound,:low_energy_nonelastic_collisions,
-    :aggregate_analog_neutron_net)
+    :aggregate_analog_neutron_net,:blanket_lithium_tritons)
 const TRANSPORT_REGION_OBSERVABLES = (:neutron_heat_eV,:photon_heat_eV,:fast_track_length_m,
-    :neutron_track_length_m,:NRT_displacements,:tritium_production_track,:helium_production_track,:hydrogen_production_track)
+    :neutron_track_length_m,:NRT_displacements,:tritium_production_track,:helium_production_track,:hydrogen_production_track,
+    :tritons_from_lithium,:tritons_from_other_targets,:unresolved_product_events)
 
 function next_flight_collision_heat(material,cross,particle,rng)
     E=particle.energy_eV
@@ -405,7 +406,7 @@ function transport_history(geometry::TransportGeometry3,materials::AbstractDict,
     photon_cutoff_eV=1000.,neutron_minimum_eV=1e-5,max_collisions=100000,
     parameters=String[],voxel_index=point->0,voxel_tracks=nothing,retain_events=false,
     primary_receiver=nothing,receiver_count=0,winding_nextflight_regions=Int[],nextflight_rng=nothing,
-    nextflight_voxel_tracks=voxel_tracks,workspace=nothing)
+    nextflight_voxel_tracks=voxel_tracks,workspace=nothing,tbr_scores=nothing)
     photon_cutoff_eV>=1000 && neutron_minimum_eV>=1e-5 && max_collisions>0 || throw(ArgumentError("invalid transport controls"))
     work=workspace===nothing ? MCThreadWorkspace(geometry,materials,parameters,receiver_count) : workspace
     primary=source(rng)
@@ -519,6 +520,30 @@ function transport_history(geometry::TransportGeometry3,materials::AbstractDict,
                 end
                 for (i,kernel) in enumerate(material.neutrons)
                     factor=travelled*material.number_density_m3[i]*1e-28
+                    if tbr_scores!==nothing
+                        for block in tbr_scores
+                            block.isotope==kernel.name || continue
+                            # A lump in MF33 represents one common fractional
+                            # perturbation of all member partials, not an
+                            # extra physical reaction (e.g. Li7 MT853).
+                            xs=0.
+                            for mt in block.members
+                                j=findfirst(==(mt),kernel.mt)
+                                j===nothing || (xs+=cross.partials[i][j])
+                            end
+                            iszero(xs) && continue
+                            group=searchsortedlast(block.edges,E)
+                            E==last(block.edges) && (group-=1)
+                            if !(1<=group<=length(block.score))
+                                block.uncovered[]-=factor*xs
+                                block.outside_tracks[]+=1
+                                continue
+                            end
+                            # Derivative of the log flight survival probability
+                            # w.r.t. a fractional partial cross section.
+                            block.score[group]-=factor*xs
+                        end
+                    end
                     damage=supported_xs(kernel.damage,E)*0.8/(2material.displacement_threshold_eV[i])
                     regional[5,region]+=factor*damage
                     for (j,p) in enumerate(local_parameter_indices[material.name])
@@ -565,6 +590,19 @@ function transport_history(geometry::TransportGeometry3,materials::AbstractDict,
                 score[j]+=material.number_density_directions[isotope,i]/density
             end
             kernel=material.neutrons[isotope];mt=kernel.mt[reaction]
+            if tbr_scores!==nothing
+                for block in tbr_scores
+                    if block.isotope==kernel.name && mt in block.members
+                        group=searchsortedlast(block.edges,E)
+                        E==last(block.edges) && (group-=1)
+                        if 1<=group<=length(block.score)
+                            block.score[group]+=1.
+                        else
+                            block.uncovered[]+=1.
+                        end
+                    end
+                end
+            end
             retain_events && (event_counts[(kernel.name,mt)]=get(event_counts,(kernel.name,mt),0)+1)
             deposit(region,position,cross.heating[isotope]/cross.totals[isotope],false)
             Q=kernel.nuclear_Q_eV[reaction]
@@ -572,8 +610,14 @@ function transport_history(geometry::TransportGeometry3,materials::AbstractDict,
             stoichiometry=kernel.stoichiometry[reaction]
             if stoichiometry===nothing
                 global_values[12]+=1
+                regional[11,region]+=1
             else
-                global_values[7]+=sum(p[3] for p in stoichiometry if p[1]==3&&p[2]==1;init=0)
+                # Analog births, not the track-length estimator in row 6.
+                # A triton born in e.g. structural vanadium is not a
+                # lithium extraction stream. Preserve the global balance.
+                produced=sum(p[3] for p in stoichiometry if p[1]==3&&p[2]==1;init=0)
+                global_values[7]+=produced
+                regional[kernel.atomic_number==3 ? 9 : 10,region]+=produced
             end
             thermal=E<400*1.380649e-23/1.602176634e-19*material.temperature_K
             thermal && mt!=2 && (global_values[26]+=1)
@@ -619,7 +663,10 @@ function transport_history(geometry::TransportGeometry3,materials::AbstractDict,
             mt==5 && (global_values[27]+=produced-1)
             if stoichiometry!==nothing
                 expected=sum(p[3] for p in stoichiometry if p[1]==1&&p[2]==0;init=0)
-                produced==expected || (global_values[12]+=1)
+                if produced!=expected
+                    global_values[12]+=1
+                    regional[11,region]+=1
+                end
             end
         else
             density=material.photon_number_density_m3[isotope]
@@ -637,6 +684,8 @@ function transport_history(geometry::TransportGeometry3,materials::AbstractDict,
             end
         end
     end
+    sum(view(regional,9:10,:))==global_values[7] && sum(view(regional,11,:))==global_values[12] ||
+        error("regional analog tritium source partition failed")
     neutron_defect=1+global_values[9]-global_values[10]-global_values[8]-untransported_neutrons
     neutron_defect==0 || error("analog transported neutron count did not close")
     receiver_count==0 || sum(primary_incidence)+global_values[18]==1 ||
@@ -665,28 +714,108 @@ function transport_energy_moments(global_count,joint_count)
         cross=zeros(joint_count,2))
 end
 
-function score_transport_energy_moments!(moments,x,regional,delta,count,global_count)
-    scores=Vector{Float64}(undef,global_count+2)
-    scores[1:global_count]=view(x,1:global_count)
+function score_transport_energy_moments!(moments,x,regional,delta,count,global_count,scores,shift)
+    copyto!(scores,1,x,1,global_count)
     scores[3]=sum(view(regional,1,:));scores[4]=sum(view(regional,2,:))
     scores[end-1]=-sum(view(scores,3:6))
     scores[end]=scores[1]+scores[2]+scores[end-1]
-    shift=scores-moments.mean
-    moments.mean.+=shift/count
-    centered=scores-moments.mean
-    moments.covariance.+=shift*centered'
+    @inbounds for i in eachindex(scores)
+        shift[i]=scores[i]-moments.mean[i]
+        moments.mean[i]+=shift[i]/count
+        scores[i]-=moments.mean[i]
+    end
+    @inbounds for j in eachindex(scores),i in eachindex(scores)
+        moments.covariance[i,j]+=shift[i]*scores[j]
+    end
     @inbounds for j in 1:2,i in axes(moments.cross,1)
-        moments.cross[i,j]+=delta[i]*centered[global_count+j]
+        moments.cross[i,j]+=delta[i]*scores[global_count+j]
+    end
+end
+
+# Each key owns its score vectors. The zero-parameter case must still
+# emit the same keys, including when a contribution is exactly zero.
+function score_transport_voxels!(totals,squares,gradients,gradient_squares,keys_buffer,
+        tally,score,cross,energy)
+    empty!(keys_buffer)
+    for key in keys(tally)
+        push!(keys_buffer,key)
+    end
+    sort!(keys_buffer;alg=QuickSort)
+    for key in keys_buffer
+        value=tally[key]
+        totals[key]=get(totals,key,0.)+value
+        squares[key]=get(squares,key,0.)+value^2
+        first_moment=get!(() -> zeros(length(score)),gradients,key)
+        second_moment=get!(() -> zeros(length(score)),gradient_squares,key)
+        @inbounds for j in eachindex(score)
+            grad=value*score[j]
+            first_moment[j]+=grad
+            second_moment[j]+=grad^2
+        end
+        if cross!==nothing
+            pair=get!(() -> zeros(2),cross,key)
+            pair[1]+=value*energy[1]
+            pair[2]+=value*energy[2]
+        end
+    end
+end
+
+function merge_transport_voxels!(totals,squares,gradients,gradient_squares,keys_buffer,
+        tally,second,grad,grad_second,cross,batch_cross)
+    empty!(keys_buffer)
+    for key in keys(tally)
+        push!(keys_buffer,key)
+    end
+    sort!(keys_buffer;alg=QuickSort)
+    for key in keys_buffer
+        totals[key]=get(totals,key,0.)+tally[key]
+        squares[key]=get(squares,key,0.)+second[key]
+        for (dest,src) in ((gradients,grad),(gradient_squares,grad_second))
+            v=src[key]
+            get!(() -> zeros(length(v)),dest,key) .+= v
+        end
+        if cross!==nothing
+            get!(() -> zeros(2),cross,key) .+= batch_cross[key]
+        end
     end
 end
 
 function merge_transport_energy_moments!(moments,batch,shift,count_fraction,coupling,global_count)
     summary_shift=batch.mean-moments.mean
-    moments.mean.+=summary_shift*count_fraction
-    moments.covariance.+=batch.covariance+summary_shift*summary_shift'*coupling
+    moments.mean .+= summary_shift .* count_fraction
+    @inbounds for j in eachindex(summary_shift),i in eachindex(summary_shift)
+        moments.covariance[i,j]+=batch.covariance[i,j]+(summary_shift[i]*summary_shift[j])*coupling
+    end
     @inbounds for j in 1:2,i in axes(moments.cross,1)
         moments.cross[i,j]+=batch.cross[i,j]+shift[i]*summary_shift[global_count+j]*coupling
     end
+end
+
+# Specialize once per batch, outside the elementwise reduction loops.
+function merge_transport_batch!(acc,result,count,ng,compact)
+    (;mean,m2,derivative,derivative_m2,covariance,heat_covariance,heat_energy_cross_sum,energy_moments,delta,heat_offset)=acc
+    nf=length(mean);nc=size(covariance,1);nh=size(heat_covariance,1)
+    total=count+result.count;coupling=count*result.count/total
+    fraction=result.count/total
+    @inbounds for i in 1:nf
+        delta[i]=result.mean[i]-mean[i]
+        mean[i]+=delta[i]*fraction
+        m2[i]+=result.m2[i]+delta[i]^2*coupling
+    end
+    compact && merge_transport_energy_moments!(energy_moments,result.energy_moments,delta,fraction,coupling,ng)
+    @inbounds for j in 1:nc,i in 1:nc
+        covariance[i,j]+=result.covariance[i,j]+(delta[i]*delta[j])*coupling
+    end
+    @inbounds for i in eachindex(derivative)
+        change=result.derivative[i]-derivative[i]
+        derivative[i]+=change*fraction
+        derivative_m2[i]+=result.derivative_m2[i]+change^2*coupling
+    end
+    @inbounds for j in 1:nh,i in 1:nh
+        heat_covariance[i,j]+=result.heat_covariance[i,j]+(delta[heat_offset+i]*delta[heat_offset+j])*coupling
+    end
+    heat_energy_cross_sum .+= result.heat_energy_cross_sum
+    total
 end
 
 """Fixed-batch deterministic multi-thread transport with joint uncertainty.
@@ -705,10 +834,13 @@ function run_neutron_photon_transport(geometry,materials,source;histories,seed=2
     threaded=true,batch_size=128,parameters=sort!(unique(vcat([m.parameters for m in values(materials)]...))),
     heat_response_weights=zeros(0,0),regional_covariance=false,spatial_covariance=false,
     primary_receiver=nothing,receiver_count=0,winding_nextflight_regions=Int[],
-    kwargs...)
+    check_deadline=()->nothing,blanket_regions=(),kwargs...)
     histories>=2 && batch_size>=1 || throw(ArgumentError("at least two neutron histories required"))
     all(r->haskey(materials,r.material),geometry.regions) || throw(ArgumentError("geometry material missing"))
     all(k==v.name for (k,v) in materials) || throw(ArgumentError("material identity mismatch"))
+    blanket=collect(Int,blanket_regions)
+    allunique(blanket) && all(i->i in eachindex(geometry.regions),blanket) ||
+        throw(ArgumentError("invalid blanket partition"))
     ng=length(TRANSPORT_GLOBAL_OBSERVABLES);nr=length(TRANSPORT_REGION_OBSERVABLES)*length(geometry.regions)
     all(isfinite,heat_response_weights) || throw(ArgumentError("nonfinite heat response weights"))
     nh=size(heat_response_weights,1);heat_offset=ng+nr+receiver_count
@@ -739,53 +871,61 @@ function run_neutron_photon_transport(geometry,materials,source;histories,seed=2
         after_mean=similar(before_mean)
         rng=MersenneTwister(0)
         workspace=MCThreadWorkspace(geometry,materials,parameters,receiver_count)
+        local x=Vector{Float64}(undef,nf)
+        local delta=similar(x)
+        local sorted_keys=Int[]
+        local scores=Vector{Float64}(undef,ng+2)
+        local shift=similar(scores)
         for id in history_ids
             Random.seed!(rng,transport_seed(seed,id))
             result=transport_history(geometry,materials,source,rng;parameters,primary_receiver,receiver_count,
                 winding_nextflight_regions,nextflight_rng,workspace,kwargs...)
             analog_heat_histories+=result.analog_winding_heat;analog_fast_histories+=result.analog_winding_fast
-            response=zeros(nh)
+            count+=1
+            # Sum inside each history so that the covariance with other
+            # regions and with heat is retained, including multiple births.
+            result.global_values[28]=sum((result.regional[9,i] for i in blanket);init=0.)
+            copyto!(x,1,result.global_values,1,ng)
+            copyto!(x,ng+1,result.regional,1,nr)
+            copyto!(x,ng+nr+1,result.primary_incidence,1,receiver_count)
             if nh>0
+                fill!(view(x,heat_offset+1:nf),0.)
                 for (cell,value) in result.voxel
-                    cell<=size(heat_response_weights,2) || throw(DimensionMismatch("heat response voxel"))
-                    response+=heat_response_weights[:,cell]*value
+                    1<=cell<=size(heat_response_weights,2) || throw(DimensionMismatch("heat response voxel"))
+                    @inbounds for j in 1:nh
+                        x[heat_offset+j]+=heat_response_weights[j,cell]*value
+                    end
                 end
             end
-            x=vcat(result.global_values,vec(result.regional),result.primary_incidence,response);count+=1
-            # Two scalar cross moments suffice to propagate the same linear
-            # conservation estimate to arbitrarily many spatial heat cells.
-            local output_energy=-sum(result.global_values[3:6])
-            energy_pair=[output_energy,sum(result.global_values[1:2])+output_energy]
-            heat_energy_cross_sum+=response*energy_pair'
-            delta=x-mean;mean+=delta/count;m2+=delta.*(x-mean)
-            compact && score_transport_energy_moments!(batch_energy_moments,x,result.regional,delta,count,ng)
-            # Keep the Welford vectors and combine the cross-products once per
-            # batch, instead of allocating two dense covariance matrices per history.
+            local output_energy=-sum(view(result.global_values,3:6))
+            local energy_pair=(output_energy,sum(view(result.global_values,1:2))+output_energy)
+            @inbounds for j in 1:2,i in 1:nh
+                heat_energy_cross_sum[i,j]+=x[heat_offset+i]*energy_pair[j]
+            end
+            # Welford order and the BLAS batch cross-product are unchanged.
+            @inbounds for i in 1:nf
+                delta[i]=x[i]-mean[i]
+                mean[i]+=delta[i]/count
+                m2[i]+=delta[i]*(x[i]-mean[i])
+            end
+            compact && score_transport_energy_moments!(batch_energy_moments,x,result.regional,delta,count,ng,scores,shift)
             @inbounds for i in 1:nc
                 before_mean[i,count]=delta[i]
                 after_mean[i,count]=x[i]-mean[i]
             end
-            heat_covariance+=delta[heat_offset+1:end]*(x[heat_offset+1:end]-mean[heat_offset+1:end])'
-            d=x[1:ng+nr]*result.score'+result.direct_derivatives
-            dd=d-derivative;derivative+=dd/count;derivative_m2+=dd.*(d-derivative)
-            for key in sort!(collect(keys(result.voxel)))
-                value=result.voxel[key];voxel_sum[key]=get(voxel_sum,key,0.)+value
-                voxel_square[key]=get(voxel_square,key,0.)+value^2
-                gradient=value*result.score
-                voxel_gradient_sum[key]=get(voxel_gradient_sum,key,zeros(np))+gradient
-                voxel_gradient_square[key]=get(voxel_gradient_square,key,zeros(np))+gradient.^2
-                if spatial_covariance
-                    voxel_energy_cross_sum[key]=get(voxel_energy_cross_sum,key,zeros(2))+value*energy_pair
-                end
+            @inbounds for j in 1:nh,i in 1:nh
+                heat_covariance[i,j]+=delta[heat_offset+i]*(x[heat_offset+j]-mean[heat_offset+j])
             end
-            for key in sort!(collect(keys(result.fast_voxel)))
-                value=result.fast_voxel[key]
-                fast_voxel_sum[key]=get(fast_voxel_sum,key,0.)+value
-                fast_voxel_square[key]=get(fast_voxel_square,key,0.)+value^2
-                gradient=value*result.score
-                fast_voxel_gradient_sum[key]=get(fast_voxel_gradient_sum,key,zeros(np))+gradient
-                fast_voxel_gradient_square[key]=get(fast_voxel_gradient_square,key,zeros(np))+gradient.^2
+            @inbounds for j in 1:np,i in 1:ng+nr
+                sample=x[i]*result.score[j]+result.direct_derivatives[i,j]
+                local change=sample-derivative[i,j]
+                derivative[i,j]+=change/count
+                derivative_m2[i,j]+=change*(sample-derivative[i,j])
             end
+            score_transport_voxels!(voxel_sum,voxel_square,voxel_gradient_sum,voxel_gradient_square,
+                sorted_keys,result.voxel,result.score,spatial_covariance ? voxel_energy_cross_sum : nothing,energy_pair)
+            score_transport_voxels!(fast_voxel_sum,fast_voxel_square,fast_voxel_gradient_sum,fast_voxel_gradient_square,
+                sorted_keys,result.fast_voxel,result.score,nothing,energy_pair)
             for (key,value) in result.event_counts;events[key]=get(events,key,0)+value;end
             photons=max(photons,result.max_primary_photon_relative_defect)
             elastic=max(elastic,result.max_elastic_relative_defect);collisions+=result.collisions
@@ -806,47 +946,35 @@ function run_neutron_photon_transport(geometry,materials,source;histories,seed=2
     voxel_gradients=Dict{Int,Vector{Float64}}();voxel_gradient_squares=Dict{Int,Vector{Float64}}()
     fast_voxel_gradients=Dict{Int,Vector{Float64}}();fast_voxel_gradient_squares=Dict{Int,Vector{Float64}}()
     total_collisions=0;total_analog_heat=0;total_analog_fast=0;max_photon_defect=0.;max_elastic_defect=0.
-    # Bound resident regional covariance matrices by the active workers and
-    # retain the same ascending batch order for deterministic reduction.
-    slots=min(batches,threaded ? Threads.nthreads() : 1)
+    # Queue a second wave for small covariance blocks to absorb variable
+    # flight lengths. Keep dense memory bounded and reduce in batch order.
+    workers=threaded ? Threads.nthreads() : 1
+    slots=min(batches,workers>1 && compact && nh==0 ? 2workers : workers)
     results=Vector{Any}(undef,slots)
+    delta=similar(mean)
+    sorted_keys=Int[]
+    acc=(;mean,m2,derivative,derivative_m2,covariance,heat_covariance,heat_energy_cross_sum,energy_moments,delta,heat_offset)
     for group in Iterators.partition(1:batches,slots)
-        if threaded
-            Threads.@threads :dynamic for slot in eachindex(group)
-                results[slot]=process_batch(group[slot])
+        check_deadline()
+        if threaded && length(group)>1
+            @sync for slot in eachindex(group)
+                Threads.@spawn results[slot]=process_batch(group[slot])
             end
         else
             results[1]=process_batch(only(group))
         end
+        check_deadline()
         for slot in eachindex(group)
             result=results[slot]
             results[slot]=nothing
-            total=count+result.count;delta=result.mean-mean;coupling=count*result.count/total
-            mean+=delta*(result.count/total);m2+=result.m2+delta.^2*coupling
-            compact && merge_transport_energy_moments!(energy_moments,result.energy_moments,delta,result.count/total,coupling,ng)
-            @inbounds for j in 1:nc,i in 1:nc
-                covariance[i,j]+=result.covariance[i,j]+(delta[i]*delta[j])*coupling
-            end
-            dd=result.derivative-derivative
-            derivative+=dd*(result.count/total);derivative_m2+=result.derivative_m2+dd.^2*coupling
-            heat_covariance+=result.heat_covariance+delta[heat_offset+1:end]*delta[heat_offset+1:end]'*coupling
-            heat_energy_cross_sum+=result.heat_energy_cross_sum
+            total=merge_transport_batch!(acc,result,count,ng,compact)
             count=total
-            for key in sort!(collect(keys(result.voxel_sum)))
-                voxels[key]=get(voxels,key,0.)+result.voxel_sum[key]
-                voxel_squares[key]=get(voxel_squares,key,0.)+result.voxel_square[key]
-                voxel_gradients[key]=get(voxel_gradients,key,zeros(np))+result.voxel_gradient_sum[key]
-                voxel_gradient_squares[key]=get(voxel_gradient_squares,key,zeros(np))+result.voxel_gradient_square[key]
-                if spatial_covariance
-                    voxel_energy_cross_sum[key]=get(voxel_energy_cross_sum,key,zeros(2))+result.voxel_energy_cross_sum[key]
-                end
-            end
-            for key in sort!(collect(keys(result.fast_voxel_sum)))
-                fast_voxels[key]=get(fast_voxels,key,0.)+result.fast_voxel_sum[key]
-                fast_voxel_squares[key]=get(fast_voxel_squares,key,0.)+result.fast_voxel_square[key]
-                fast_voxel_gradients[key]=get(fast_voxel_gradients,key,zeros(np))+result.fast_voxel_gradient_sum[key]
-                fast_voxel_gradient_squares[key]=get(fast_voxel_gradient_squares,key,zeros(np))+result.fast_voxel_gradient_square[key]
-            end
+            merge_transport_voxels!(voxels,voxel_squares,voxel_gradients,voxel_gradient_squares,sorted_keys,
+                result.voxel_sum,result.voxel_square,result.voxel_gradient_sum,result.voxel_gradient_square,
+                spatial_covariance ? voxel_energy_cross_sum : nothing,result.voxel_energy_cross_sum)
+            merge_transport_voxels!(fast_voxels,fast_voxel_squares,fast_voxel_gradients,fast_voxel_gradient_squares,sorted_keys,
+                result.fast_voxel_sum,result.fast_voxel_square,result.fast_voxel_gradient_sum,
+                result.fast_voxel_gradient_square,nothing,nothing)
             for (key,value) in result.events;event_counts[key]=get(event_counts,key,0)+value;end
             total_collisions+=result.collisions
             total_analog_heat+=result.analog_heat_histories
@@ -881,7 +1009,7 @@ function run_neutron_photon_transport(geometry,materials,source;histories,seed=2
     end
     mean[15]!=0 && push!(limitations,"evaluated atomic-relaxation energy defects are present")
     push!(limitations,"charged-particle ranges and electron bremsstrahlung require a bound")
-    (;histories=count,seed,batch_size,global_observables=TRANSPORT_GLOBAL_OBSERVABLES,
+    (;histories=count,seed,batch_size,blanket_regions=blanket,global_observables=TRANSPORT_GLOBAL_OBSERVABLES,
         transport_geometry_sha256=transport_geometry_digest(geometry),
         regional_observables=TRANSPORT_REGION_OBSERVABLES,mean=mean[1:ng],standard_error=standard_error[1:ng],
         covariance_of_mean=covariance[1:ng,1:ng],regional_covariance_of_mean=dense ? covariance : nothing,

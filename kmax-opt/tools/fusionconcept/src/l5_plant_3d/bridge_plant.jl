@@ -29,15 +29,16 @@ function closed_coil_frames(vertices)
     (;normals,binormals,tangents,lengths,closure_twist_rad=twist)
 end
 
-"""Conforming circular winding and surrounding steel box swept along CurveCoil.
+"""Conforming circular winding and surrounding steel support swept along CurveCoil.
 
 The core is a mapped quadrilateral disk, not an equal-area rectangular
 substitute. Its polygonal area and exact circular area are both recorded.
-The support annulus connects that disk to a square external box. All sweep
+The support annulus connects that disk to a square box or a concentric circular jacket. All sweep
 stations are the actual CurveCoil vertices, including the periodic seam.
 """
 function swept_winding_mesh(coil;core_cells=4,support_layers=2,support_half_width_m,
-    support_half_width_direction=0.)
+    support_half_width_direction=0.,support_profile::Symbol=:square)
+    support_profile in (:square,:circular) || throw(ArgumentError("unsupported winding support profile"))
     core_cells>=2 && iseven(core_cells) && support_layers>=1 &&
         isfinite(support_half_width_m) && support_half_width_m>coil.radius_m &&
         isfinite(support_half_width_direction) || throw(ArgumentError("invalid winding section mesh"))
@@ -56,9 +57,11 @@ function swept_winding_mesh(coil;core_cells=4,support_layers=2,support_half_widt
     for layer in 1:support_layers
         fraction=layer/support_layers;ring=Int[]
         for node in original
-            direction=points[node]/norm(points[node]);outer=direction*h/maximum(abs,direction)
+            direction=points[node]/norm(points[node])
+            divisor=support_profile==:square ? maximum(abs,direction) : 1.
+            outer=direction*h/divisor
             push!(points,(1-fraction)*points[node]+fraction*outer)
-            push!(directions,fraction*direction/maximum(abs,direction)*support_half_width_direction)
+            push!(directions,fraction*direction/divisor*support_half_width_direction)
             push!(ring,length(points))
         end
         for i in eachindex(boundary)

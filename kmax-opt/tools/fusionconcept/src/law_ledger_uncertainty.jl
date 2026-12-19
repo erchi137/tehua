@@ -49,7 +49,8 @@ function _plant_efficiency(definition,key)
     (;nominal,bounds)
 end
 
-function _plant_conversion_account!(result,energy,boundaries,definition,uses)
+"""Integrated meter components only. Does not certify a regime or an engineering gain."""
+function plant_conversion_meters(energy,boundaries,definition,uses)
     drive=_q_ids(definition,"delivered_drive_inputs";allow_empty=false)
     heat=_q_ids(definition,"thermal_outputs";allow_empty=_q_basis(get(definition,"absent_thermal_recovery_basis",nothing)))
     auxiliary=_q_ids(definition,"auxiliary_inputs";allow_empty=true)
@@ -97,12 +98,33 @@ function _plant_conversion_account!(result,energy,boundaries,definition,uses)
     aux_total=sum(values(aux);init=0.0)
     gross=converted+sum(values(out);init=0.0)
     recirc=wall_draw+aux_total
-    result["meters"]=Dict("drive"=>delivered,"thermal"=>recovered,"auxiliary"=>aux,"electric_output"=>out)
-    merge!(result,Dict("delivered_drive_J"=>delivered_total,"wall_plug_draw_J"=>wall_draw,
+    meters=Dict("drive"=>delivered,"thermal"=>recovered,"auxiliary"=>aux,"electric_output"=>out)
+    Dict{String,Any}("meters"=>meters,"delivered_drive_J"=>delivered_total,"wall_plug_draw_J"=>wall_draw,
         "driver_conversion_loss_J"=>wall_draw-delivered_total,
         "recoverable_thermal_J"=>thermal_total,"thermal_conversion_loss_J"=>thermal_total-converted,
         "auxiliary_draw_J"=>aux_total,"gross_electric_output_J"=>gross,"recirculating_input_J"=>recirc,
-        "net_electric_output_J"=>gross-recirc,"basis"=>definition["basis"],"metering"=>"plant_conversions"))
+        "net_electric_output_J"=>gross-recirc,"basis"=>definition["basis"],"metering"=>"plant_conversions")
+end
+
+"""Read the existing boundary meters without assigning an operating regime."""
+function finite_electric_observation(report,task)
+    ledger=report["system_energy"]
+    def=get(get(task,"system_energy_contract",Dict()),"engineering_gain",nothing)
+    def isa AbstractDict && get(def,"complete_electric_boundary",false)===true &&
+        haskey(def,"wall_plug_efficiency") && get(ledger,"status","")=="computed" || return nothing
+    try
+        boundaries=report["classified_boundary_ledger"]["boundaries"]
+        meters=plant_conversion_meters(ledger,boundaries,def,task["boundary_uses"])
+        merge(meters,Dict("scope"=>"finite window at the declared conversion factors"))
+    catch err
+        err isa Union{ArgumentError,KeyError,DimensionMismatch,DomainError} || rethrow()
+        Dict("status"=>"unavailable","reason"=>sprint(showerror,err))
+    end
+end
+
+function _plant_conversion_account!(result,energy,boundaries,definition,uses)
+    merge!(result,plant_conversion_meters(energy,boundaries,definition,uses))
+    gross,recirc=result["gross_electric_output_J"],result["recirculating_input_J"]
     if recirc<=max(abs(energy["balance_defect_J"]),64eps(Float64)*max(recirc,gross))
         return merge!(result,Dict("status"=>"undefined","reason"=>"recirculating input is unresolved"))
     end
@@ -168,6 +190,13 @@ function _ledger_gain_interval(energy,boundaries,task,samples;compilation=nothin
                     bottom=boundary_sum(Dict(id=>boundaries[id]["energy_input_J"] for id in definition["recirculating_inputs"]),"input")
                 end
                 bound=_bounded_quotient(top,bottom;offset=1.0,resolution=abs(energy["balance_defect_J"]))
+                # Direct interval subtraction preserves the shared electric
+                # meters. A ratio lower bound times nominal draw does not.
+                if haskey(report,"net_electric_output_J")
+                    net=top-bottom
+                    report["net_electric_lower_J"]=min(net.lo,report["net_electric_output_J"])
+                    report["net_electric_upper_J"]=max(net.hi,report["net_electric_output_J"])
+                end
             end
             lower=min(bound.lo,report["value"])
             upper=max(bound.hi,report["value"])

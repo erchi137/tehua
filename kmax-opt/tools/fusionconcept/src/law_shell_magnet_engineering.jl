@@ -205,13 +205,47 @@ function shell_magnet_engineering(g,geometry)
     eta=design["refrigerator_fraction_of_carnot"]
     0<eta<1 && T<reservoir || throw(DomainError(eta,"invalid cryogenic efficiency"))
     # Each independent series string has a pair of optimized normal-metal leads.
+    # At the fixed optimum the warm-end conductive flux vanishes.
+    # Integrated Ohmic dissipation therefore equals the cold-end lead heat.
+    # This identity does not apply to intercepted, gas-cooled or ramped leads.
     lead_W=2sum(circuit_currents)*sqrt(2.44e-8*(reservoir^2-T^2))
     static_W=design["static_leak_W_m2"]*sum(2π*c.radius_m*l for (c,l) in zip(coils,loads.lengths))
     static_W>0 || throw(DomainError(static_W,"cryostat needs declared static heat leak"))
     (;loads,build,coils,ohmic=0.0,current_density=je,critical_current_rating=rating,field_upper,rating_temperature=T+T_margin,
         stabilizer=(;temperatures,heat,resistivity),dump_current=minimum(circuit_currents),
         critical_current_error=Tuple(material["critical_current_relative_error"]),
-        refrigeration_ratio=(reservoir/T-1)/eta,cold_static_W=lead_W+static_W)
+        refrigeration_ratio=(reservoir/T-1)/eta,cold_static_W=lead_W+static_W,lead_W,static_W,
+        lead_electric_W=lead_W,lead_cold_K=T,lead_warm_K=reservoir)
+end
+
+function fixed_lead_service_W(m)
+    if !hasproperty(m,:lead_W)
+        iszero(get(m,:lead_electric_W,0.)) && iszero(get(m,:refrigeration_ratio,0.)) ||
+            throw(ArgumentError("missing fixed current-lead model for refrigerated winding"))
+        return 0.
+    end
+    hasproperty(m,:lead_electric_W) && card_number(m.lead_electric_W) && m.lead_electric_W>=0 &&
+        m.lead_W==m.lead_electric_W && m.cold_static_W==m.lead_W+m.static_W ||
+        throw(ArgumentError("unbound optimized lead heat and electric power"))
+    m.lead_electric_W
+end
+
+"""Explicit steady refrigerator design for J/K. The heat engine has a separate 295 K sink."""
+function benchmark_refrigerator(m,design,mode)
+    mode in ("legacy_295","magnet_rated_v1") || throw(ArgumentError("unknown benchmark refrigerator"))
+    lead_electric_W=fixed_lead_service_W(m)
+    rated=mode=="magnet_rated_v1" && hasproperty(m,:lead_W)
+    cold_temperature_K=rated ? design["operating_temperature_K"] : 4.5
+    ambient_temperature_K=rated ? design["heat_sink_temperature_K"] : 295.
+    cryogenic_second_law_efficiency=rated ? design["refrigerator_fraction_of_carnot"] : .25
+    if hasproperty(m,:lead_W)
+        all(card_number,(cold_temperature_K,ambient_temperature_K,cryogenic_second_law_efficiency)) &&
+            0<cold_temperature_K==m.lead_cold_K<ambient_temperature_K==m.lead_warm_K &&
+            ambient_temperature_K>=295. && 0<cryogenic_second_law_efficiency<1 &&
+            isapprox(m.refrigeration_ratio,(ambient_temperature_K/cold_temperature_K-1)/cryogenic_second_law_efficiency;
+                rtol=1e-12,atol=0.) || throw(ArgumentError("benchmark refrigerator differs from magnet or needs a colder external sink"))
+    end
+    (;cold_temperature_K,ambient_temperature_K,cryogenic_second_law_efficiency,lead_electric_W,cold_static_heat_W=m.cold_static_W)
 end
 
 function bind_winding_observations!(g,magnet,parameter,compute,obs)

@@ -17,6 +17,13 @@ struct FluxTubeGeometry
     contravariant_metric::Matrix{Float64}
     shear_m_inv::Vector{Float64}
     wells::Vector{MirrorWell}
+    seam_rotation_rad::Float64
+end
+FluxTubeGeometry(args::Vararg{Any,11})=FluxTubeGeometry(args...,0.)
+
+function seam_distance(left,right,rotation)
+    s,c=sincos(rotation)
+    max(abs(c*left[1]-s*left[2]-right[1]),abs(s*left[1]+c*left[2]-right[2]),abs(left[3]-right[3]))
 end
 
 function mirror_wells(strength)
@@ -261,16 +268,21 @@ function geometry_row(field, state, winding_direction)
     local_row(frame, geom), derivative
 end
 
-function arc_samples(rate, initial, half_length, points)
+function arc_samples(rate, initial, half_length, points;anchor_offset=0)
     isfinite(half_length) && half_length > 0 && isodd(points) && points >= 5 ||
         throw(ArgumentError("arc half-length must be positive and the grid odd with at least five points"))
     arc = collect(range(-Float64(half_length), Float64(half_length); length=points))
     middle = (points + 1) ÷ 2
     ds = arc[middle+1]
+    middle+=anchor_offset
+    1<middle<points || throw(ArgumentError("launch must lie inside the parallel domain"))
+    iszero(anchor_offset) || (arc=ds.*collect((1-middle):(points-middle)))
     states = fill(initial, points)
-    for k in 1:middle-1
-        states[middle+k] = arc_step(rate, states[middle+k-1], ds)
-        states[middle-k] = arc_step(rate, states[middle-k+1], -ds)
+    for k in middle+1:points
+        states[k]=arc_step(rate,states[k-1],ds)
+    end
+    for k in middle-1:-1:1
+        states[k]=arc_step(rate,states[k+1],-ds)
     end
     arc, states
 end
@@ -290,9 +302,9 @@ function assemble_tube(arc, positions, samples)
 end
 
 """Trace a true arc-length line and transport the two seed-coordinate derivatives."""
-function trace_flux_tube(field, seed, radial; half_length_m, points=129)
+function trace_flux_tube(field, seed, radial; half_length_m, points=129,anchor_offset=0)
     initial = trace_seed(field, collect(Float64, seed), collect(Float64, radial))
-    arc, states = arc_samples(state -> line_rate(field, state), initial, half_length_m, points)
+    arc, states = arc_samples(state -> line_rate(field, state), initial, half_length_m, points;anchor_offset)
     assemble_tube(arc, stack(state[:, 1] for state in states),
         stack(geometry_row(field, state) for state in states))
 end

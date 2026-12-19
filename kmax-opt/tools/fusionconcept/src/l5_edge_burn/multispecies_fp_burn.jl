@@ -34,12 +34,57 @@ function dt_cross_section(E)
     1e-31*S*exp(-34.3827/sqrt(E))/E
 end
 
-function burn_grid(n; angles=max(16,n÷2), maximum_energy_keV=360.0, coulomb_log=16.0,
+burn_energy_nodes_keV(n;maximum_energy_keV=360.)=maximum_energy_keV .* range(0,1;length=n).^2
+
+# The same incoming-angle quadrature as the FP loss and alpha recoil.
+# In the isotropic CM model E_lab is uniform between E0 ± 2√(Ecm Eboost).
+# Integrate both count and energy exactly across each group intersection.
+function neutron_group_kernel(n,breaks_eV)
+    breaks_eV===nothing && return nothing
+    breaks_eV isa AbstractVector && !isempty(breaks_eV) &&
+        all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,breaks_eV) &&
+        all(>(0),diff(breaks_eV)) || throw(ArgumentError("expected increasing neutron group boundaries in eV"))
+    edges=[0.;Float64.(breaks_eV)./1000;Inf]
+    (;edges,counts=zeros(n,n,length(edges)-1),energies=zeros(n,n,length(edges)-1))
+end
+
+function score_neutron_groups!(kernel,i,j,value,Erel,Ecm)
+    iszero(value) && return
+    centre=Qneutron+0.8*Erel
+    boost=0.2*Ecm
+    boost>=0 || throw(DomainError(Ecm,"negative centre of mass energy"))
+    mid=centre+boost
+    half=2sqrt(centre*boost)
+    lo,hi=mid-half,mid+half
+    edges=kernel.edges
+    for k in searchsortedlast(edges,lo):searchsortedlast(edges,hi)
+        a,b=max(lo,edges[k]),min(hi,edges[k+1])
+        part=hi==lo ? value : value*((b-a)/(hi-lo))
+        kernel.counts[i,j,k]+=part
+        kernel.energies[i,j,k]+=part*((a+b)/2)
+    end
+end
+
+function neutron_group_births(kernel,pop,V,dt)
+    d,t=view(pop,:,1),view(pop,:,2)
+    scale=V*dt*density_unit^2
+    groups=NamedTuple[]
+    for j in axes(kernel.counts,3)
+        n=scale*dot(d,view(kernel.counts,:,:,j),t)
+        iszero(n) && continue
+        E=scale*keV_J*dot(d,view(kernel.energies,:,:,j),t)
+        isfinite(n) && isfinite(E) && min(n,E)>0 || throw(DomainError(n,"invalid neutron group"))
+        push!(groups,(;group=j,neutron_count=n,neutron_energy_J=E))
+    end
+    groups
+end
+
+function burn_grid(n; angles=max(16,n÷2), maximum_energy_keV=360.0, coulomb_log=16.0,neutron_groups=nothing,
         fuel::FuelSpec=GK.MHD3D.M.DT_FUEL)
     n >= 12 && angles >= 8 && maximum_energy_keV > 0 && coulomb_log > 0 ||
         throw(ArgumentError("invalid burn quadrature"))
     np = length(masses)
-    energy = maximum_energy_keV .* range(0,1;length=n).^2
+    energy = burn_energy_nodes_keV(n;maximum_energy_keV)
     speed = [sqrt(2keV_J*E/m) for E in energy,m in masses]
     lo = max.(0.0,speed .- speed[2:2,:]./2)
     hi = speed .+ speed[2:2,:]./2
@@ -77,6 +122,7 @@ function burn_grid(n; angles=max(16,n÷2), maximum_energy_keV=360.0, coulomb_log
         cm_energy = energy[i]+energy[j]-relative_energy
         # Isotropic emission in the centre-of-mass frame.
         extra[i,j] += value*(0.2relative_energy + 0.8cm_energy)
+        neutron_groups===nothing || score_neutron_groups!(neutron_groups,i,j,value,relative_energy,cm_energy)
     end
     BurnGrid(energy,speed,volumes,fv,drag,diffusion,reaction,extra,fuel)
 end
@@ -90,15 +136,78 @@ end
 energy_moment(g,pop) = sum(g.energy .* pop)
 density_moment(pop) = vec(sum(pop;dims=1))
 
+"""Withdraw two measured outward moments from a finite, energy-ordered shell inventory.
+
+At fixed particle count, filling from the cold or hot end gives the exact
+feasible energy interval. Interpolating between proportional sampling and the
+required end of that interval specifies one unresolved outgoing spectrum.
+The donor remains untouched until every species at the face is feasible.
+"""
+function outward_shell_withdrawal(energy,donor,count,work)
+    all(x->isfinite(x)&&x>=0,donor) && isfinite(count) && 0<=count<=sum(donor) ||
+        throw(DomainError((;count,available=sum(donor)),"outward particle demand exceeds discrete donor inventory"))
+    isfinite(work) && work>=0 ||
+        throw(DomainError(work,"net inward energy requires a resolved edge donor"))
+    if iszero(count)
+        iszero(work) || throw(DomainError(work,"energy flux without particles requires another boundary operator"))
+        return zero(donor)
+    end
+    proportional=donor.*(count/sum(donor))
+    baseline=dot(energy,proportional)
+    work==baseline && return proportional
+    order=work<baseline ? eachindex(donor) : reverse(eachindex(donor))
+    extreme=zero(proportional)
+    remaining=count
+    for i in order
+        taken=min(donor[i],remaining)
+        extreme[i]=taken
+        remaining-=taken
+        iszero(remaining) && break
+    end
+    limit=dot(energy,extreme)
+    lo,hi=minmax(baseline,limit)
+    lo<=work<=hi || throw(DomainError((;count,work,baseline,limit),
+        "outward energy demand lies outside the discrete donor inventory at the measured particle count"))
+    weight=(work-baseline)/(limit-baseline)
+    (1-weight).*proportional.+weight.*extreme
+end
+
 function equivalent_temperature(g,mean_energy)
-    T = 2mean_energy/3
-    for _ in 1:24
-        p = maxwell_population(g,1,one(T),T)
-        μ = sum(g.energy.*p)
-        variance = sum((g.energy.-μ).^2 .* p)
-        δ = (μ-mean_energy)*T^2/variance
-        T -= δ
-        abs(δ) < 2e-14*real(T) && return T
+    m=real(mean_energy)
+    v=view(g.volumes,:,1)
+    limit=dot(g.energy,v)/sum(v)
+    first(g.energy)<m<limit || throw(DomainError(mean_energy,"mean energy outside discrete Maxwellian domain"))
+    lo=0.0
+    hi=max(1.5/m,1e-6)
+    while true
+        p=maxwell_population(g,1,1.0,inv(hi))
+        sum(g.energy.*p)<=m && break
+        hi*=2.0
+        isfinite(hi) || throw(ErrorException("discrete Maxwellian moment inversion did not converge"))
+    end
+    β=0.5*(lo+hi)
+    for _ in 1:64
+        p=maxwell_population(g,1,1.0,inv(β))
+        μ=sum(g.energy.*p)
+        if μ>m
+            lo=β
+        else
+            hi=β
+        end
+        variance=sum((g.energy.-μ).^2 .* p)
+        next_β=variance>0 ? β+(μ-m)/variance : 0.5*(lo+hi)
+        β=(lo<next_β<hi) ? next_β : 0.5*(lo+hi)
+        abs(μ-m)<=1e-14*max(abs(m),1.0) && break
+    end
+    βc=one(mean_energy)*β
+    for _ in 1:8
+        T=one(mean_energy)/βc
+        p=maxwell_population(g,1,one(T),T)
+        μ=sum(g.energy.*p)
+        variance=sum((g.energy.-μ).^2 .* p)
+        δβ=(μ-mean_energy)/variance
+        βc+=δβ
+        (abs(δβ)<=2e-14*max(abs(real(βc)),1e-12) || abs(μ-mean_energy)<=1e-13*max(abs(m),1.0)) && return one(mean_energy)/βc
     end
     throw(ErrorException("discrete Maxwellian moment inversion did not converge"))
 end
@@ -321,4 +430,55 @@ function maxwell_comparison(g,pop)
     nonthermal = reaction_moments(g,pop).reactivity
     (;deuterium_keV=td,tritium_keV=tt,maxwell_m3_s=maxwell,
         nonmaxwell_m3_s=nonthermal,relative_change=nonthermal/maxwell-1)
+end
+
+"""Evaluate local D-T products before spatial averaging, using the core step's recoil split."""
+function shell_reaction_sources(g,populations,volumes)
+    length(populations)==length(volumes)>0 || throw(DimensionMismatch("burn zones"))
+    map(populations,volumes) do p,V
+        isfinite(V) && V>0 && all(x->isfinite(x)&&x>=0,p) || throw(ArgumentError("invalid burn zone"))
+        r=reaction_moments(g,p)
+        scale=V*density_unit
+        work=dot(g.energy,r.loss_d.+r.loss_t)
+        (;volume_m3=V,particles=scale.*density_moment(p),thermal_J=scale*keV_J.*(p'*g.energy),
+            neutron_s=scale*r.events,alpha_s=scale*r.events,
+            alpha_W=scale*keV_J*(Qalpha*r.events+r.alpha_recoil),
+            neutron_W=scale*keV_J*(Qneutron*r.events+work-r.alpha_recoil))
+    end
+end
+
+"""Apply prescribed internal face spectra (atoms/s per energy node and species).
+Both directions are positive. Incoming particles cannot fund simultaneous withdrawals.
+No boundary flux or constitutive transport law is inferred from a mixed population.
+"""
+function exchange_shell_spectra(g,populations,volumes,outward,inward,dt)
+    n=length(volumes)
+    n==length(populations)==length(outward)+1==length(inward)+1 || throw(DimensionMismatch("internal faces"))
+    isfinite(dt) && dt>0 || throw(ArgumentError("invalid exchange interval"))
+    sent=zero.(populations)
+    received=zero.(populations)
+    faces=map(eachindex(outward)) do i
+        for (flux,a,b) in ((outward[i],i,i+1),(inward[i],i+1,i))
+            size(flux)==(length(g.energy),length(species_ids)) && all(x->isfinite(x)&&x>=0,flux) ||
+                throw(ArgumentError("invalid directional spectrum"))
+            sent[a].+=flux
+            received[b].+=flux
+        end
+        net=outward[i].-inward[i]
+        particles_s=vec(sum(net;dims=1))
+        charge=particles_s.*collect(charge_numbers)
+        # Subtracting equal opposite streams incurs roundoff on the gross
+        # flux, even when the physical species flux is identically zero.
+        gross=dot(vec(sum(outward[i].+inward[i];dims=1)),abs.(collect(charge_numbers)))
+        rounding=2length(g.energy)*eps(Float64)*gross
+        abs(sum(charge))<=1e-12sum(abs,charge)+rounding || throw(DomainError(charge,"nonambipolar internal face"))
+        (;particles_s,power_W=keV_J.*(net'*g.energy))
+    end
+    updated=map(eachindex(volumes)) do i
+        scale=dt/(volumes[i]*density_unit)
+        remaining=populations[i].-scale.*sent[i]
+        minimum(remaining)>=0 || throw(DomainError(i,"exhausted internal face donor"))
+        remaining.+scale.*received[i]
+    end
+    (;populations=updated,faces,sources=shell_reaction_sources(g,updated,volumes))
 end

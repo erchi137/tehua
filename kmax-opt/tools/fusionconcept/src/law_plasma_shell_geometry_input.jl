@@ -167,6 +167,12 @@ function touch_shell_geometry!(cache,key)
     cache.entries[key]
 end
 
+function shell_flute_closure(config)
+    t=config["transport"]
+    haskey(t,"end_barrier_V") || !isempty(get(config,"mechanism_modules",[])) ? "unresolved" :
+        get(t,"end_loss_closure","gas_dynamic")
+end
+
 function shell_geometry_inputs(config,geometry)
     cache=current_shell_geometry_cache()
     cache===nothing && return compute_shell_geometry_inputs(config,geometry)
@@ -174,6 +180,7 @@ function shell_geometry_inputs(config,geometry)
     # calculations. Preserve the distinction between integer and real inputs.
     g=config["geometry"]
     inputs=Dict("geometry"=>g,"edges"=>geometry.edges,"bulk"=>config["transport"]["bulk"],
+        "end_closure"=>shell_flute_closure(config),
         "fuel_channels"=>get(get(config,"fuel_mixture",Dict()),"channels",["dt"]))
     target=get(config,"target",Dict())
     haskey(target,"open_field_surface") && (inputs["open_field_surface"]=target["open_field_surface"])
@@ -293,7 +300,8 @@ function compute_shell_geometry_inputs(config,geometry)
     end
     magnet=shell_magnet_engineering(g,geometry)
     neutron=shell_neutron_transport(g,geometry,magnet;birth_energy_eV)
-    coil=shell_coil_coupling(g,geometry,config["transport"]["bulk"])
+    coil=shell_coil_coupling(g,geometry,config["transport"]["bulk"];
+        flute_closure=shell_flute_closure(config))
     traced=nothing
     if haskey(g,"toroidal_equilibrium") && get(g,"plasma_current_A",0.0)==0
         g["metric"]=="toroidal" && coil!==nothing ||

@@ -16,7 +16,11 @@ function cantilever_benchmark(;nx=128,ny=2,nz=32)
     faces=[(e,1,1) for e in axes(mesh.cells,2) if mod(e,nx)==0]
     load=surface_load(mesh,faces;traction=(x,n,e)->[0.,0.,-force/(width*height)])
     bc=Dict(3i-3+k=>0. for i in axes(mesh.coordinates,2) if mesh.coordinates[1,i]==0 for k in 1:3)
-    solution=solve_elasticity(system,bc;external_force=load.force)
+    # Slender beams can exhaust the PCG refinement precision on the
+    # reduced stiffness. Budget symbolic fill before factoring, as in the
+    # thermomechanical wall solve. A denied allocation retains strict PCG.
+    solution=solve_elasticity(system,bc;external_force=load.force,
+        direct_factor_budget_bytes=512*1024^2,equilibrate_direct=true)
     stress=elastic_stress(mesh,material,solution)
     tip=findall(==(length_m),mesh.coordinates[1,:])
     deflection=-sum(solution.displacement_m[3 .* tip])/length(tip)

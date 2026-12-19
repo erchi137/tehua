@@ -62,6 +62,11 @@ function Base.exp(a::FuelFloat)
     ccall((:mpfr_exp,FUEL_MPFR),Cint,(Ref{BigFloat},Ref{BigFloat},Cint),r,a.value,0)
     FuelFloat(r,Val(:owned))
 end
+function Base.expm1(a::FuelFloat)
+    r=fuel_float_output()
+    ccall((:mpfr_expm1,FUEL_MPFR),Cint,(Ref{BigFloat},Ref{BigFloat},Cint),r,a.value,0)
+    FuelFloat(r,Val(:owned))
+end
 function fuel_ldexp(a::FuelFloat,power)
     r=fuel_float_output()
     ccall((:mpfr_mul_2si,FUEL_MPFR),Cint,(Ref{BigFloat},Ref{BigFloat},Clong,Cint),r,a.value,power,0)

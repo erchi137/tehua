@@ -4,15 +4,16 @@
 the same window; e.g. a boundary outflow has negative sign. The caller must
 enumerate required contribution names and supply a positive scale in the unit
 of `initial`. Values may be scalars or matching vector/field components.
-For a scalar stored as two parts, `scalar_state_roundoff` is the difference
-between the final and initial low parts in the same unit as `initial`.
+For a two-part state, `state_roundoff` is the difference between the final
+and initial low parts, in the shape and unit of `initial`.
 This checks a balance; it does not infer missing physical contributions or
 identify an internal transfer as an external boundary.
 """
 function independent_balance(initial::TypedPhysicalValue, final::TypedPhysicalValue,
                              contributions::AbstractDict;
                              required::AbstractVector{<:AbstractString},
-                             scale::Real, tolerance::Real, scalar_state_roundoff::Real=0.0)
+                             scale::Real, tolerance::Real, scalar_state_roundoff::Real=0.0,
+                             state_roundoff=nothing)
     require_type_compatible(final.type,initial.type;context="balance final inventory")
     all(k->k isa AbstractString,keys(contributions)) || throw(ArgumentError("balance contribution names must be strings"))
     names=String.(collect(keys(contributions)))
@@ -38,6 +39,13 @@ function independent_balance(initial::TypedPhysicalValue, final::TypedPhysicalVa
         terms[name]=converted
     end
     delta=last_value .- first_value
+    if state_roundoff!==nothing
+        iszero(scalar_state_roundoff) && (delta isa Real ?
+            state_roundoff isa Real && isfinite(state_roundoff) :
+            state_roundoff isa AbstractArray && axes(state_roundoff)==axes(delta) && all(isfinite,state_roundoff)) ||
+            throw(ArgumentError("invalid or duplicate compensated inventory offset"))
+        delta+=state_roundoff
+    end
     if !iszero(scalar_state_roundoff)
         delta isa Real && isfinite(scalar_state_roundoff) ||
             throw(ArgumentError("compensated balance requires a finite scalar state offset"))

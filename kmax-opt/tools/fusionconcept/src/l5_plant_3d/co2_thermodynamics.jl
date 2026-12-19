@@ -150,7 +150,25 @@ function co2_temperature(p,value,quantity::Symbol;minimum_K=nextfloat(CO2_TC),ma
     rho=(1-weight)*slo.density_kg_m3+weight*shi.density_kg_m3
     for _ in 1:80
         state=co2_state(T,p;initial_density_kg_m3=rho);f=getproperty(state,quantity)-value
-        abs(f)<=2e-11*max(abs(value),1.) && return state
+        if abs(f)<=2e-11*max(abs(value),1.)
+            # Isenthalpic pressure drops and both recuperator outlets
+            # telescope only to the accuracy of each caloric inversion.
+            # Polish h(T,p) inside the bracket using dh/dT|p = cp. Keep
+            # the better physical state, never add a residual heat port.
+            if quantity===:enthalpy_J_kg
+                for _ in 1:2
+                    abs(f)<=16eps(Float64)*max(abs(value),1.) && break
+                    trial=state.temperature_K-f/state.cp_J_kg_K
+                    lo<trial<hi && trial!=state.temperature_K || break
+                    refined=co2_state(trial,p;initial_density_kg_m3=state.density_kg_m3)
+                    next=refined.enthalpy_J_kg-value
+                    abs(next)<abs(f) || break
+                    state=refined
+                    f=next
+                end
+            end
+            return state
+        end
         if f>0;hi=T;else;lo=T;end
         slope=quantity==:enthalpy_J_kg ? state.cp_J_kg_K : state.cp_J_kg_K/T
         trial=T-f/slope;T=lo<trial<hi ? trial : (lo+hi)/2

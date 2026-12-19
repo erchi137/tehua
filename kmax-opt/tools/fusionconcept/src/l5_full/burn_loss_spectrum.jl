@@ -10,6 +10,9 @@ function Base.getproperty(s::SpectralBurnSupport,name::Symbol)
     name in (:original,:losses,:births,:sol_cells) ? getfield(s,name) : getproperty(getfield(s,:original),name)
 end
 
+Base.propertynames(s::SpectralBurnSupport,private::Bool=false)=
+    Tuple(unique((fieldnames(SpectralBurnSupport)...,propertynames(getfield(s,:original),private)...)))
+
 """Resolve the original slowing model's outgoing alpha energy measure.
 
 The upstream step still performs every population update. This observer uses
@@ -21,7 +24,8 @@ post-scattering parallel energy needed to certify an electrostatic collector.
 function Edge.slow_alphas!(fast,pop,s::SpectralBurnSupport,dt,events,recoil)
     base=s.original;grid=base.g;energies=base.fast_energy
     loss=last(base.orbit.loss);birth=Edge.Qalpha+recoil/events
-    push!(s.births,(;count=Float64(events),energy_keV=Float64(birth)))
+    mode=Edge.alpha_drag_model(base)
+    alpha_electron_drag=String(mode)
     before=copy(fast)
     Edge.deposit_at!(before,energies,(1-loss)*events,birth)
     n=Edge.density_moment(pop)
@@ -29,22 +33,35 @@ function Edge.slow_alphas!(fast,pop,s::SpectralBurnSupport,dt,events,recoil)
     Te=(sum(grid.energy.*pop[:,4])/n[4])*(2/3)*Edge.keV_J/Edge.SI.SI_BOLTZMANN_J_K
     ne=n[4]*Edge.density_unit
     speed=sqrt(2birth*Edge.keV_J/Edge.masses[3])
-    a,b,_=Edge.stix_rates(ne,Te,Ti,speed)
+    a,b,_=Edge.stix_rates(ne,Te,Ti,speed,mode)
+    birth_speed=speed
+    minimum_midpoint=Inf
     prompt_count=loss*events
     prompt_energy=birth*exp(-2last(base.orbit.rows).mean_loss_time_s*(a+b))
     bins=NamedTuple[]
-    prompt_count>0 && push!(bins,(;count=Float64(prompt_count),energy_keV=Float64(prompt_energy),mechanism="prompt_orbit_loss"))
+    prompt_count>0 && push!(bins,(;count=Float64(prompt_count),energy_keV=Float64(prompt_energy),alpha_electron_drag,mechanism="prompt_orbit_loss"))
     for j in eachindex(energies)
         before[j]==0 && continue
         speed=sqrt(2energies[j]*Edge.keV_J/Edge.masses[3])
-        a,b,_=Edge.stix_rates(ne,Te,Ti,speed)
+        a,b,_=Edge.stix_rates(ne,Te,Ti,speed,mode)
         midpoint=speed*exp(-.5dt*(a+b))
-        _,_,scatter=Edge.stix_rates(ne,Te,Ti,midpoint)
+        minimum_midpoint=min(minimum_midpoint,midpoint)
+        _,_,scatter=Edge.stix_rates(ne,Te,Ti,midpoint,mode)
         probability=Edge.linear_sample(base.orbit.energies,base.orbit.loss,
             clamp(energies[j],first(base.orbit.energies),last(base.orbit.energies)))
         count=before[j]*(-expm1(-dt*scatter*probability))
-        count>0 && push!(bins,(;count=Float64(count),energy_keV=Float64(energies[j]),mechanism="pitch_scattering_loss"))
+        count>0 && push!(bins,(;count=Float64(count),energy_keV=Float64(energies[j]),alpha_electron_drag,mechanism="pitch_scattering_loss"))
     end
+    diagnostic=if mode==Edge.Hybrid.MAXWELLIAN_SPEED
+        # Local energy rates are per alpha. They are never credited to heat or wall power.
+        sample(v)=Edge.Hybrid.maxwellian_energy_loss(Edge.Hybrid.α,ne,Te,Ti,v,16.)
+        occupied=isfinite(minimum_midpoint) ? (;lowest_occupied_midpoint=sample(minimum_midpoint)) : (;)
+        (;alpha_energy_rate=(;ne_m3=ne,Te_K=Te,Ti_K=Ti,log_Lambda=16.,birth=sample(birth_speed),
+            grid_floor=sample(sqrt(2first(energies)*Edge.keV_J/Edge.masses[3])),occupied...))
+    else
+        (;)
+    end
+    push!(s.births,(;count=Float64(events),energy_keV=Float64(birth),alpha_electron_drag,diagnostic...))
     result=Edge.slow_alphas!(fast,pop,base,dt,events,recoil)
     count=sum(b.count for b in bins;init=0.)
     energy=sum(b.count*b.energy_keV for b in bins;init=0.)
@@ -55,10 +72,13 @@ function Edge.slow_alphas!(fast,pop,s::SpectralBurnSupport,dt,events,recoil)
     result
 end
 
-function alpha_loss_spectrum(bins,number_unit,duration_s)
+function alpha_loss_spectrum(bins,number_unit,duration_s,mode)
+    alpha_electron_drag=String(Edge.Hybrid.electron_drag_model(mode))
+    all(b->b.alpha_electron_drag==alpha_electron_drag,bins) ||
+        throw(ArgumentError("alpha losses from different electron drag laws"))
     rates=Float64[b.count*number_unit/duration_s for b in bins]
     energies=Float64[1000b.energy_keV for b in bins]
-    (;energy_eV=energies,rate_s=rates,charge_number=fill(2.,length(bins)),
+    (;alpha_electron_drag,energy_eV=energies,rate_s=rates,charge_number=fill(2.,length(bins)),
         mechanism=String[b.mechanism for b in bins],particle_rate_s=sum(rates),
         power_W=sum(rates.*energies)*FusionConceptStage01.Types.SI_ELEMENTARY_CHARGE_C,
         parallel_energy_resolved=false,collector_acceptance_resolved=false,
@@ -76,6 +96,8 @@ plant case transfers zero and leaves the losses on the burn boundary.
 function burn_window_dec(window,declaration,orbit)
     get(orbit,:end_apertures_traced,false) || throw(ArgumentError("same-geometry end-aperture orbit tracing required"))
     spectrum=window.fast_alpha_loss_spectrum
+    spectrum.alpha_electron_drag==window.alpha_electron_drag ||
+        throw(ArgumentError("collector and alpha burn use different drag laws"))
     isempty(spectrum.energy_eV) && return nothing
     stages=declaration.collector_voltage_V
     cohort=last(orbit.rows)

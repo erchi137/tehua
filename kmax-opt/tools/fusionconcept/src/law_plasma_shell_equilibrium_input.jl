@@ -73,7 +73,11 @@ function bind_benchmark_observations!(config,parameter,obs,beta,line_density;coi
                 ("toroidal_plasma_current","A",g["plasma_current_A"],"Published inductive scenario setting"),
                 ("minor_radius","m",g["radius_m"],"Reference last closed surface"),
                 ("toroidal_field","T",q_profile===nothing ? g["external_field_T"] : field,"Toroidal vacuum field reference"))
-            obs(role,parameter(role,unit,value),basis)
+            # Plasma current is the fixed input of the equilibrium solve.
+            # Do not assign this enclosure to an inferred/measured current.
+            prescribed=role=="toroidal_plasma_current" && q_profile!==nothing && haskey(g,"curve_coils")
+            obs(role,parameter(role,unit,value),prescribed ? "Fixed total current of the traced equilibrium" : basis;
+                unit,bounds=prescribed ? (0.,0.) : nothing)
         end
         obs("volume_beta_toroidal",beta,"Kinetic shell pressure relative to prescribed toroidal magnetic pressure")
         obs("line_averaged_electron_density",line_density,"Midplane diameter average of the evolving shell density")

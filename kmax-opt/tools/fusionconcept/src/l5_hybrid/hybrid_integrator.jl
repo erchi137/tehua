@@ -283,7 +283,7 @@ function particle_substep!(s,p,w,model,t,h,step; threaded=true)
 end
 
 """Advance one coupled step. Only accepted fluid and particle states are copied back."""
-function hybrid_step!(s,p,w,model,step;threaded=true)
+function hybrid_step!(s,p,w,model,step;threaded=true,fluid_solver::Symbol=:ssp_rk3)
     m = model.mhd
     length(p) == length(w.particles) && p.species === w.particles.species ||
         throw(ArgumentError("workspace marker layout does not match the state"))
@@ -291,9 +291,10 @@ function hybrid_step!(s,p,w,model,step;threaded=true)
     t = (step-1)*h
     fluid = MHD.copy_state!(w.working,s)
     particles = copy_particles!(w.particles,p)
-    first = MHD3D.step!(fluid,w.mhd,g,m.physics,m.wall,m.drive,t,h/2)
+    fluid_solver in (:ssp_rk3,:backward_euler) || throw(ArgumentError("unsupported Hybrid fluid solver"))
+    first = MHD3D.step!(fluid,w.mhd,g,m.physics,m.wall,m.drive,t,h/2;nonideal_solver=fluid_solver)
     exchange = particle_substep!(fluid,particles,w,model,t,h,step;threaded)
-    last = MHD3D.step!(fluid,w.mhd,g,m.physics,m.wall,m.drive,t+h/2,h/2)
+    last = MHD3D.step!(fluid,w.mhd,g,m.physics,m.wall,m.drive,t+h/2,h/2;nonideal_solver=fluid_solver)
     MHD.copy_state!(s,fluid)
     copy_particles!(p,particles)
     HybridLedger(first+last,exchange.wall,exchange.external_impulse,exchange.external_torque,

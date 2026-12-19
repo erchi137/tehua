@@ -102,7 +102,16 @@ function co2_brayton_cycle(;strict_domain::Bool=true,kwargs...)
     end
 end
 
+# A mixed high-pressure volume separates the primary heater outlet
+# from the turbine. Its flow is common to compressor, heater and turbine.
+struct SecondaryDischarge
+    flow_kg_s::Float64
+    turbine_h_J_kg::Float64
+    recuperation_limit_J_kg::Float64
+end
+
 function _co2_brayton_cycle(;heat_input_W,source_hot_K,source_return_K,sink_K,
+    discharge::Union{Nothing,SecondaryDischarge}=nothing,
     compressor_inlet_K,low_pressure_Pa,high_pressure_Pa,
     turbine_efficiency,compressor_efficiency,generator_efficiency,
     recuperator_effectiveness,minimum_pinch_K,
@@ -122,7 +131,14 @@ function _co2_brayton_cycle(;heat_input_W,source_hot_K,source_return_K,sink_K,
     s2s=co2_temperature(p2,s1.entropy_J_kg_K,:entropy_J_kg_K)
     h2=s1.enthalpy_J_kg+(s2s.enthalpy_J_kg-s1.enthalpy_J_kg)/compressor_efficiency
     s2=co2_temperature(p2,h2,:enthalpy_J_kg)
-    s3=co2_state(source_hot_K-minimum_pinch_K,p3)
+    nominal=discharge===nothing
+    if !nominal
+        all(x->isfinite(x)&&x>0,(discharge.flow_kg_s,discharge.turbine_h_J_kg)) &&
+            isfinite(discharge.recuperation_limit_J_kg) && discharge.recuperation_limit_J_kg>=0 ||
+            throw(ArgumentError("invalid secondary discharge"))
+    end
+    s3=nominal ? co2_state(source_hot_K-minimum_pinch_K,p3) :
+        co2_temperature(p3,discharge.turbine_h_J_kg,:enthalpy_J_kg)
     s4s=co2_temperature(p4,s3.entropy_J_kg_K,:entropy_J_kg_K)
     h4=s3.enthalpy_J_kg-turbine_efficiency*(s3.enthalpy_J_kg-s4s.enthalpy_J_kg)
     s4=co2_temperature(p4,h4,:enthalpy_J_kg)
@@ -133,14 +149,16 @@ function _co2_brayton_cycle(;heat_input_W,source_hot_K,source_return_K,sink_K,
     q=0.;q_nominal=0.;recuperator_check=nothing
     function inspect_heater(heat)
         heated_enthalpy=cold_in.enthalpy_J_kg+heat
+        heater_rise=nominal ? s3.enthalpy_J_kg-heated_enthalpy : heat_input_W/discharge.flow_kg_s
         heat_exchanger_pinch(x->source_return_K+x*(source_hot_K-source_return_K),
-            x->co2_temperature(p3,heated_enthalpy+x*(s3.enthalpy_J_kg-heated_enthalpy),
+            x->co2_temperature(p3,heated_enthalpy+x*heater_rise,
                 :enthalpy_J_kg).temperature_K,minimum_pinch_K)
     end
     if hot_in.temperature_K>cold_in.temperature_K+minimum_pinch_K && recuperator_effectiveness>0
         q_cold=co2_state(hot_in.temperature_K-minimum_pinch_K,p3).enthalpy_J_kg-cold_in.enthalpy_J_kg
         q_hot=hot_in.enthalpy_J_kg-co2_state(cold_in.temperature_K+minimum_pinch_K,p1).enthalpy_J_kg
         q=recuperator_effectiveness*min(q_cold,q_hot);q_nominal=q
+        nominal || (q=min(q,discharge.recuperation_limit_J_kg))
         function inspect_heat(heat)
             heat_exchanger_pinch(x->co2_temperature(p1,hot_in.enthalpy_J_kg-heat+x*heat,:enthalpy_J_kg).temperature_K,
                 x->co2_temperature(p3,cold_in.enthalpy_J_kg+x*heat,:enthalpy_J_kg).temperature_K,minimum_pinch_K)
@@ -170,24 +188,41 @@ function _co2_brayton_cycle(;heat_input_W,source_hot_K,source_return_K,sink_K,
     qout=s4r.enthalpy_J_kg-s1.enthalpy_J_kg
     turbine=s3.enthalpy_J_kg-s4.enthalpy_J_kg;compressor=s2.enthalpy_J_kg-s1.enthalpy_J_kg
     qin>0 && qout>0 && turbine>0 && compressor>0 || throw(DomainError((qin,qout,turbine,compressor),"invalid cycle heat/work direction"))
-    flow=heat_input_W/qin;shaft=flow*(turbine-compressor)
+    flow=nominal ? heat_input_W/qin : discharge.flow_kg_s
+    shaft=flow*(turbine-compressor)
     gross=shaft*generator_efficiency;generator_loss=shaft*(1-generator_efficiency)
     reject=flow*qout+generator_loss
     heater=inspect_heater(q)
-    balance=thermal_energy_audit(heat_input_W,gross,reject)
+    effective=nominal ? heat_input_W : flow*(discharge.turbine_h_J_kg-s2r.enthalpy_J_kg)
+    effective>0 || throw(DomainError(effective,"no positive turbine cycle heat"))
+    balance=thermal_energy_audit(effective,gross,reject)
     c_source=heat_input_W/(source_hot_K-source_return_K)
     entropy_source=c_source*log(source_return_K/source_hot_K)
     entropy_generation=entropy_source+reject/sink_K
     source_exergy=heat_input_W+sink_K*entropy_source
     carnot=1-sink_K/source_hot_K
+    exchange=(;)
+    if !nominal
+        heated=co2_temperature(p3,s2r.enthalpy_J_kg+heat_input_W/flow,:enthalpy_J_kg)
+        heater_entropy=entropy_source+flow*(heated.entropy_J_kg_K-s2r.entropy_J_kg_K)
+        heater_entropy>=-1e-8*heat_input_W/sink_K ||
+            throw(DomainError(heater_entropy,"negative primary exchanger entropy production"))
+        # The turbine draws flow exergy from the mixed store. Entropy of
+        # the primary source belongs to the upstream exchanger balance.
+        entropy_source=flow*(s2r.entropy_J_kg_K-s3.entropy_J_kg_K)
+        entropy_generation=entropy_source+reject/sink_K
+        source_exergy=effective+sink_K*entropy_source
+        carnot=1-sink_K/s3.temperature_K
+        exchange=(;heater_out=heated,heater_entropy_W_K=heater_entropy,heater_input_W=heat_input_W)
+    end
     # Small state-inversion residuals are audited, never sent to a heat sink.
     feasible=heater.status=="certified" && (recuperator_check===nothing || recuperator_check.status=="certified") &&
-        shaft>0 && entropy_generation>=-1e-8*heat_input_W/sink_K &&
+        shaft>0 && entropy_generation>=-1e-8*effective/sink_K &&
         gross<=source_exergy*(1+1e-10) && balance.relative_defect<1e-6
     (;gross_electric_W=gross,shaft_net_W=shaft,turbine_shaft_W=flow*turbine,
-        compressor_shaft_W=flow*compressor,heat_input_W=Float64(heat_input_W),
+        compressor_shaft_W=flow*compressor,heat_input_W=Float64(effective),exchange...,
         heat_rejection_W=reject,generator_loss_W=generator_loss,co2_mass_flow_kg_s=flow,
-        thermal_efficiency=gross/heat_input_W,carnot_upper_bound=carnot,
+        thermal_efficiency=gross/effective,carnot_upper_bound=carnot,
         source_exergy_W=source_exergy,entropy_generation_W_K=entropy_generation,
         recuperator_heat_W=flow*q,nominal_recuperator_heat_J_kg=q_nominal,
         controlled_recuperator_heat_J_kg=q,recuperation_limited_by_pinch=q<q_nominal,
@@ -261,10 +296,22 @@ at the full-reactor boundary. They are never counted as useful export.
 function plant_power_balance(cycles,dec;
     auxiliary_deposited_W,wall_plug_efficiency,hydraulic_power_W,pump_efficiency,
     coil_nuclear_heat_W,cold_static_heat_W,cold_temperature_K,ambient_temperature_K,
-    cryogenic_second_law_efficiency,tritium_processing_W,vacuum_W,utilities_W,
+    cryogenic_second_law_efficiency,tritium_processing_W=nothing,vacuum_W=nothing,utilities_W=nothing,
+    fixed_services_W=nothing,winding_ohmic_W=0.,lead_electric_W=0.,refrigeration_lift_W=nothing,shaft_loads_W=nothing,
+    shaft_motors=nothing,
     operating_evidence=nothing,fuel_feed_enthalpy_W=0.,fuel_feed_heater_efficiency=1.,allow_infeasible_cycles::Bool=false)
+    components=(tritium_processing_W,vacuum_W,utilities_W)
+    if fixed_services_W===nothing
+        for (name,value) in zip((:tritium_processing_W,:vacuum_W,:utilities_W),components)
+            isnothing(value) && throw(UndefKeywordError(name))
+        end
+        fixed=Dict("tritium_processing"=>tritium_processing_W,"vacuum"=>vacuum_W,"plant_utilities"=>utilities_W)
+    else
+        all(isnothing,components) || throw(ArgumentError("service total and components cannot be counted together"))
+        fixed=Dict("fixed_services"=>fixed_services_W)
+    end
     inputs=(auxiliary_deposited_W,hydraulic_power_W,coil_nuclear_heat_W,cold_static_heat_W,
-        tritium_processing_W,vacuum_W,utilities_W,fuel_feed_enthalpy_W)
+        values(fixed)...,winding_ohmic_W,fuel_feed_enthalpy_W)
     all(x->isfinite(x)&&x>=0,inputs) &&
         all(x->isfinite(x)&&0<x<=1,(wall_plug_efficiency,pump_efficiency,cryogenic_second_law_efficiency,fuel_feed_heater_efficiency)) &&
         0<cold_temperature_K<ambient_temperature_K && !isempty(cycles) || throw(ArgumentError("invalid plant powers or efficiencies"))
@@ -273,36 +320,84 @@ function plant_power_balance(cycles,dec;
     failed=findfirst(c->!c.feasible,cycles)
     failure_reason=bop_feasible ? nothing : get(cycles[failed],:failure_reason,"thermodynamic_cycle_infeasible")
     margin_T_K=minimum(get(c,:margin_T_K,Inf) for c in cycles)
+    FusionConceptStage01.card_number(lead_electric_W) && 0<=lead_electric_W<=cold_static_heat_W ||
+        throw(ArgumentError("lead Joule power must already be included in the static cold load"))
     cold=coil_nuclear_heat_W+cold_static_heat_W
     # Second-law efficiency relates real refrigerator work to Carnot work.
-    cryo=cold*(ambient_temperature_K/cold_temperature_K-1)/cryogenic_second_law_efficiency
+    transient=refrigeration_lift_W!==nothing || shaft_loads_W!==nothing
+    transient && operating_evidence!==nothing && throw(ArgumentError("a single transient plant step cannot certify operating duty"))
+    lift=something(refrigeration_lift_W,cold)
+    FusionConceptStage01.card_number(lift) && lift>=0 || throw(ArgumentError("invalid heat lift"))
+    cryo=lift*(ambient_temperature_K/cold_temperature_K-1)/cryogenic_second_law_efficiency
     loads=Dict("auxiliary_wall_plug"=>auxiliary_deposited_W/wall_plug_efficiency,
-        "coolant_pumping"=>hydraulic_power_W/pump_efficiency,"cryogenic_refrigeration"=>cryo,
-        "tritium_processing"=>Float64(tritium_processing_W),"vacuum"=>Float64(vacuum_W),
-        "plant_utilities"=>Float64(utilities_W))
+        "coolant_pumping"=>hydraulic_power_W/pump_efficiency,"cryogenic_refrigeration"=>cryo)
+    merge!(loads,fixed)
+    winding_ohmic_W>0 && (loads["winding_ohmic"]=winding_ohmic_W)
+    lead_electric_W>0 && (loads["current_leads"]=lead_electric_W)
     fuel_heater_power_W=fuel_feed_enthalpy_W/fuel_feed_heater_efficiency
     fuel_heater_power_W>0 && (loads["fuel_feed_heating"]=fuel_heater_power_W)
     gross_thermal=sum(c.gross_electric_W for c in cycles)
+    rotor_W=0.
+    rejection=sum(c.heat_rejection_W for c in cycles)
+    if shaft_loads_W!==nothing
+        bop_feasible && length(shaft_loads_W)==length(cycles) &&
+            all(x->FusionConceptStage01.card_number(x) && x>=0,shaft_loads_W) ||
+            throw(ArgumentError("one nonnegative shaft demand per feasible cycle required"))
+        gross_thermal=0.
+        for (c,demand) in zip(cycles,shaft_loads_W)
+            efficiency=c.gross_electric_W/c.shaft_net_W
+            0<efficiency<=1 || throw(DomainError(efficiency,"invalid alternator efficiency"))
+            gross_thermal+=demand*efficiency
+            rejection+=demand*(1-efficiency)-c.generator_loss_W
+            rotor_W+=c.shaft_net_W-demand
+        end
+    end
+    # Motor input is metered at the electrical bus, separately from
+    # alternator output. Only delivered shaft work charges the rotor.
+    if shaft_motors!==nothing
+        shaft_loads_W!==nothing && length(shaft_motors)==length(cycles) ||
+            throw(ArgumentError("one motor control per resolved shaft required"))
+        input=0.
+        for (motor,demand) in zip(shaft_motors,shaft_loads_W)
+            W,η=motor.electric_W,motor.efficiency
+            FusionConceptStage01.card_number(W) && W>=0 && FusionConceptStage01.card_number(η) && 0<η<=1 &&
+                (iszero(W) || iszero(demand)) || throw(ArgumentError("invalid motor or simultaneous generation"))
+            input+=W
+            rejection+=W*(1-η)
+            rotor_W+=W*η
+        end
+        loads["shaft_recharge"]=input
+    end
     gross_dec=dec===nothing ? 0. : dec.gross_electric_W
+    if dec!==nothing
+        terms=(dec.incident_ion_power_W,dec.gross_electric_W,dec.waste_heat_W,dec.secondary_electron_escape_W)
+        all(x->isfinite(x)&&x>=0,terms) &&
+            isapprox(first(terms),sum(Base.tail(terms));rtol=1e-12,atol=0) ||
+            throw(ArgumentError("DEC ion input must close against electricity, heat and escaping secondaries"))
+    end
     available_gross=gross_thermal+gross_dec
     gross=bop_feasible ? available_gross : 0.0
     recirc=sum(values(loads));net=gross-recirc
     heat_in=sum(c.heat_input_W for c in cycles)
     ion_in=dec===nothing ? 0. : dec.incident_ion_power_W
     secondary=dec===nothing ? 0. : dec.secondary_electron_escape_W
-    waste=sum(c.heat_rejection_W for c in cycles)+(available_gross-gross)+(dec===nothing ? 0. : dec.waste_heat_W)+cold+cryo+
+    waste=rejection+(available_gross-gross)+(dec===nothing ? 0. : dec.waste_heat_W)+lift+cryo+
         (loads["auxiliary_wall_plug"]-auxiliary_deposited_W)+(loads["coolant_pumping"]-hydraulic_power_W)+
-        tritium_processing_W+vacuum_W+utilities_W+fuel_heater_power_W-fuel_feed_enthalpy_W
+        sum(values(fixed))+winding_ohmic_W+fuel_heater_power_W-fuel_feed_enthalpy_W
     F=FusionConceptStage01;SI=F.Types
     unit=SI.TypedPhysicalType(SI.parse_si_unit("J"),SI.FieldShape())
     typed(x)=F.TypedPhysicalValue(Float64(x),unit)
-    transfers=Dict("thermal_input"=>typed(heat_in),"ion_input"=>typed(ion_in),"cold_heat_input"=>typed(cold),
+    transfers=Dict("thermal_input"=>typed(heat_in),"ion_input"=>typed(ion_in),"cold_heat_input"=>typed(cold-lead_electric_W),
         "electric_recirculating_input"=>typed(recirc),"gross_electric_output"=>typed(-gross),
         "rejected_heat"=>typed(-waste),"secondary_electron_escape"=>typed(-secondary),
         "auxiliary_transfer_to_plasma"=>typed(-auxiliary_deposited_W),
         "pump_work_transfer_to_coolant"=>typed(-hydraulic_power_W))
+    if transient
+        transfers["cold_storage"]=typed(lift-cold)
+        transfers["rotor_storage"]=typed(-rotor_W)
+    end
     fuel_feed_enthalpy_W>0 && (transfers["fuel_feed_transfer_to_plasma"]=typed(-fuel_feed_enthalpy_W))
-    scale=max(heat_in+ion_in+cold+recirc,gross+waste+secondary+auxiliary_deposited_W+hydraulic_power_W+
+    scale=max(heat_in+ion_in+cold-lead_electric_W+recirc,gross+waste+secondary+auxiliary_deposited_W+hydraulic_power_W+
         fuel_feed_enthalpy_W,floatmin(Float64))
     audit=F.independent_balance(typed(0.),typed(0.),transfers;required=collect(keys(transfers)),scale,tolerance=1e-6)
     boundaries=Dict{String,Any}(id=>Dict("domain"=>"electric","energy_input_J"=>power,"energy_output_J"=>0.) for (id,power) in loads)
@@ -314,8 +409,9 @@ function plant_power_balance(cycles,dec;
     regime="unverified"
     if operating_evidence!==nothing
         regime=get(operating_evidence,"operating_regime","")
+        defect=get(operating_evidence,"relative_defect",nothing)
         get(operating_evidence,"status","")=="within_tolerance" &&
-            get(operating_evidence,"relative_defect",Inf)<1e-6 &&
+            defect isa Real && !(defect isa Bool) && 0<=defect<1e-6 &&
             regime in ("steady","closed_cycle","quasi_stationary_burn_window") ||
             throw(ArgumentError("coupled operating evidence is incomplete"))
     end
@@ -326,7 +422,6 @@ function plant_power_balance(cycles,dec;
         drifts=[get(operating_evidence,k,nothing) for k in ("relative_power_drift","relative_storage_drift")]
         scope isa AbstractString && !isempty(strip(scope)) &&
             duration isa Real && !(duration isa Bool) && isfinite(duration) && duration>0 &&
-            0<=operating_evidence["relative_defect"] &&
             all(x->x isa Real && !(x isa Bool) && 0<=x<=.1,drifts) ||
             throw(ArgumentError("quasi-stationary electrical boundary needs the audited burn window and drift bounds"))
         definition["basis"]="one-second equivalent electrical boundary using audited burn-window mean powers"
@@ -345,10 +440,19 @@ function plant_power_balance(cycles,dec;
         gain["window_duration_s"]=operating_evidence["window_duration_s"]
     end
     (;gross_electric_W=gross,recirculating_electric_W=recirc,net_electric_W=net,loads,
-        rejected_heat_W=waste,coil_cold_heat_W=cold,diagnostic_Q_eng=bop_feasible ? (recirc>0 ? net/recirc : nothing) : -1.0,
+        rejected_heat_W=waste,coil_cold_heat_W=cold,refrigeration_lift_W=lift,rotor_storage_W=rotor_W,
+        diagnostic_Q_eng=bop_feasible ? (recirc>0 ? net/recirc : nothing) : -1.0,
         bop_feasible,failure_reason,margin_T_K,
         Q_eng=gain,balance=audit,electric_boundaries=boundaries,definition,
         full_physics_verified_net_gain=false,numerical_floor_injection_J=0.)
+end
+
+# Only the final accounting reductions use exact arithmetic. A rounded
+# subtotal can erase a small load before cancellation against generation.
+function electric_endpoint(x::Rational{BigInt},direction)
+    y=Float64(x,direction)
+    isfinite(y) || throw(ArgumentError("electric interval exceeds meter range"))
+    y
 end
 
 """Conservative engineering-gain interval from bounded component powers.
@@ -358,13 +462,86 @@ property uncertainty must already have been propagated through each cycle;
 supplying only power intervals cannot bound an unknown thermal efficiency.
 """
 function plant_electric_interval(gross_intervals,recirculating_intervals)
+    valid(x)=length(x)==2 && all(v->v isa Real && !(v isa Bool) && isfinite(v),x) && 0<=x[1]<=x[2]
     !isempty(gross_intervals) && !isempty(recirculating_intervals) &&
-        all(x->length(x)==2 && all(isfinite,x) && 0<=x[1]<=x[2],vcat(gross_intervals,recirculating_intervals)) ||
+        all(valid,gross_intervals) && all(valid,recirculating_intervals) ||
         throw(ArgumentError("bounded nonnegative plant component powers required"))
-    g0=sum(first,gross_intervals);g1=sum(last,gross_intervals)
-    r0=sum(first,recirculating_intervals);r1=sum(last,recirculating_intervals)
-    r0>0 || throw(ArgumentError("recirculating input interval includes unresolved zero"))
-    (;Q_eng_lower=(g0-r1)/r1,Q_eng_upper=(g1-r0)/r0,
-        net_electric_lower_W=g0-r1,net_electric_upper_W=g1-r0,
-        gross_electric_interval_W=(g0,g1),recirculating_interval_W=(r0,r1))
+    totals(rows)=ntuple(i->sum(x->Rational{BigInt}(x[i]),rows),2)
+    g0,g1=totals(gross_intervals)
+    r0,r1=totals(recirculating_intervals)
+    down(x)=electric_endpoint(x,RoundDown)
+    up(x)=electric_endpoint(x,RoundUp)
+    down(r0)>0 || throw(ArgumentError("recirculating input interval includes unresolved zero"))
+    (;Q_eng_lower=down((g0-r1)/r1),Q_eng_upper=up((g1-r0)/r0),
+        net_electric_lower_W=down(g0-r1),net_electric_upper_W=up(g1-r0),
+        gross_electric_interval_W=(down(g0),up(g1)),recirculating_interval_W=(down(r0),up(r1)))
+end
+
+# Speed maps are dimensionless efficiencies measured on a fixed pressure
+# schedule. Neither extrapolation nor recycling calibration nodes is allowed.
+function service_efficiencies(c,speed)
+    x=c["speed_rad_s"]
+    turbine=c["turbine_efficiency"]
+    compressor=c["compressor_efficiency"]
+    length(x)==length(turbine)==length(compressor)>=2 && all(diff(x).>0) &&
+        all(t->isfinite(t)&&t>0,x) && all(t->isfinite(t)&&0<t<=1,[turbine;compressor]) ||
+        throw(ArgumentError("invalid turbomachinery calibration curve"))
+    function at(v)
+        first(x)<=v<=last(x) || throw(DomainError(v,"shaft outside calibrated map"))
+        i=min(searchsortedlast(x,v),length(x)-1)
+        a=(v-x[i])/(x[i+1]-x[i])
+        interp(y)=y[i]+a*(y[i+1]-y[i])
+        (interp(turbine),interp(compressor))
+    end
+    bound=c["absolute_efficiency_error"]
+    holdout=c["holdout"]
+    0<bound<1 && !isempty(holdout) && all(r->!(r["speed_rad_s"] in x),holdout) ||
+        throw(ArgumentError("missing independent speed holdout"))
+    error=maximum(holdout) do r
+        t,k=at(r["speed_rad_s"])
+        0<r["turbine"]<=1 && 0<r["compressor"]<=1 || throw(ArgumentError("invalid efficiency reference"))
+        max(abs(t-r["turbine"]),abs(k-r["compressor"]))
+    end
+    t,k=at(speed)
+    error<=bound && bound<min(t,k) && max(t,k)+bound<=1 ||
+        throw(DomainError(error,"off-design map outside validated efficiency envelope"))
+    (;turbine_efficiency=t,compressor_efficiency=k,error,bound)
+end
+
+"""Exact mixed secondary excess enthalpy under constant mass flow.
+The output is time averaged over dt, not the endpoint flow times dt.
+"""
+function secondary_residence(c,h,flow,heat,dt)
+    mass=c["mass_kg"]
+    limits=c["enthalpy_limits_J_kg"]
+    all(x->isfinite(x) && x>0,(mass,h,flow,heat,dt)) && length(limits)==2 &&
+        0<first(limits)<=h<=last(limits)<Inf || throw(ArgumentError("invalid secondary residence inputs"))
+    x=dt*flow/mass
+    target=heat/flow
+    delta=(target-h)*(-expm1(-x))
+    after=h+delta
+    first(limits)<=min(after,target)<=max(after,target)<=last(limits) ||
+        throw(DomainError(after,"secondary enthalpy outside declared domain"))
+    average=target+(h-target)*(-expm1(-x)/x)
+    output=flow*average
+    storage=mass*delta
+    defect=abs(dt*(heat-output)-storage)/max(dt*heat,dt*output,abs(storage))
+    defect<1e-12 && output>0 || throw(DomainError(defect,"secondary enthalpy imbalance"))
+    (;after,output,storage,defect)
+end
+
+# Total Cp(T)=C0+slope*(T-Tref), J/K. Integral of Cp/T is the entropy
+# change and sets the reversible refrigerator work on the same interval.
+function cold_enthalpy_step(T,Q,C0,slope,reference,ambient)
+    C=C0+slope*(T-reference)
+    disc=C^2+2slope*Q
+    C>0 && disc>0 && 0<T<ambient || throw(DomainError(T,"invalid cold heat capacity"))
+    delta=2Q/(C+sqrt(disc))
+    0<T+delta<ambient || throw(DomainError(delta,"cold heat lift outside thermal domain"))
+    entropy=(C0-slope*reference)*log1p(delta/T)+slope*delta
+    mean_K=iszero(Q) ? T : Q/entropy
+    storage=delta*(C+slope*delta/2)
+    isapprox(storage,Q;rtol=1e-12,atol=0) && 0<mean_K<ambient ||
+        throw(ArgumentError("cold enthalpy integral mismatch"))
+    (;delta,mean_K,storage,availability=storage-ambient*entropy)
 end

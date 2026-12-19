@@ -14,7 +14,8 @@ function full_floor_evidence(result)
 end
 
 function full_candidate_conservation_passed(row)
-    get(row,"all_pillars_closed",false)===true && get(row,"five_domain_balances_passed",false)===true || return false
+    get(row,"all_pillars_closed",false)===true && get(row,"five_domain_balances_passed",false)===true &&
+        reactor_ledger_conserves(get(row,"reactor_energy_ledger",nothing)) || return false
     balances=row["known_domain_relative_defects"]
     floors=row["numerical_floor_injection_by_stage_J"]
     total=get(row,"numerical_floor_injection_J",nothing)
@@ -49,6 +50,100 @@ function benchmark_k_topologies_pass(rows)
     end
 end
 
+"""Require a live, conserved mainline solve on the measured L5 burn window."""
+function benchmark_k_live_roundtrip(row)
+    benchmark_k_hifi_ready(row) || return false
+    bundle=row["mainline_hifi"]
+    review=get(bundle,"hifi_review",Dict())
+    window=get(bundle,"mainline_finite_window",Dict())
+    get(bundle,"assessment_mode",nothing)==get(review,"assessment_mode",nothing)=="mainline_live_solve" &&
+        get(review,"mainline_l5_roundtrip_passed",false)===true &&
+        get(window,"trajectory_status",nothing)=="converged" || return false
+    defect=get(window,"independent_conservation_defect",nothing)
+    duration=get(window,"completed_time_s",nothing)
+    defect isa Real && !(defect isa Bool) && 0<=defect<1e-6 &&
+        duration isa Real && !(duration isa Bool) && isfinite(duration) && duration>0 || return false
+    config=get(bundle,"candidate_configuration",Dict())
+    FusionConceptStage01.discovery_contract_digest(config)==get(bundle,"concept_fingerprint",nothing) || return false
+    ledger=get(get(window,"account_evidence",Dict()),"energy",Dict())
+    burn=FusionConceptStage01.measured_dt_window(config)
+    burn!==nothing && isapprox(duration,burn.duration_s;rtol=1e-12,atol=0) || return false
+    measured=mainline_burn_source_consistency(config,ledger,burn.duration_s)
+    saved=get(window,"coupled_burn_source_comparison",nothing)
+    measured["passed"] && saved isa AbstractDict && saved==get(bundle,"coupled_burn_source_comparison",nothing) &&
+        all(get(saved,key,nothing)==value for (key,value) in measured)
+end
+
+# A measurement can enter a frontier before that frontier is signed.
+# Bind the solved trajectory, request and comparison independently of
+# the review flags. Never recover a candidate from an old published gain.
+function benchmark_k_measurement(bundle)
+    F=FusionConceptStage01
+    F.hifi_review_matches_task(bundle) || return nothing
+    snapshot=get(bundle,"mainline_finite_window",nothing)
+    config=get(bundle,"candidate_configuration",nothing)
+    snapshot isa AbstractDict && config isa AbstractDict || return nothing
+    review=bundle["hifi_review"]
+    lower=get(review,"candidate_Q_eng_lower",nothing)
+    F.card_number(lower) && get(review,"l5_operating_regime",nothing) in ("steady","closed_cycle") || return nothing
+    key=review["mainline_task_sha256"]
+    comparison=get(snapshot,"coupled_burn_source_comparison",nothing)
+    comparison isa AbstractDict && comparison==get(bundle,"coupled_burn_source_comparison",nothing) || return nothing
+    differences=get(comparison,"window_differences",nothing)
+    differences isa AbstractDict && get(differences,"mainline_task_sha256",nothing)==key &&
+        get(snapshot,"task_sha256",nothing)==get(review,"requested_mainline_task_sha256",nothing)==key ||
+        return nothing
+    task=try
+        F.concept_task_from_key(bundle["task"],config)
+    catch err
+        err isa Union{ArgumentError,DomainError,InexactError} || rethrow()
+        nothing
+    end
+    task===nothing && return nothing
+    for k in ("history_start_s","start_s","end_s","completed_time_s")
+        v=get(snapshot,k,nothing)
+        F.card_number(v) && (k in ("history_start_s","start_s") ? iszero(v) :
+            isapprox(v,task.duration_s;rtol=1e-12,atol=0)) || return nothing
+    end
+    benchmark_k_live_roundtrip(Dict("mainline_hifi"=>bundle)) || return nothing
+    meter=get(bundle,"candidate_meter",nothing)
+    meter isa AbstractDict && get(meter,"Q_eng_lower",nothing)==lower || return nothing
+    valid=try
+        reactor_power_replay(meter,get(differences,"l5_window",nothing),task.duration_s,review["l5_operating_regime"],config) &&
+            reactor_meter_sources_match(bundle,meter)
+    catch err
+        err isa Union{ArgumentError,DomainError,InexactError,OverflowError,KeyError,BoundsError,TypeError,MethodError} || rethrow()
+        false
+    end
+    valid || return nothing
+    (;lower,duration_s=task.duration_s)
+end
+
+function benchmark_k_meter_matches(row)
+    bundle=get(row,"mainline_hifi",nothing)
+    bundle isa AbstractDict || return false
+    m=benchmark_k_measurement(bundle)
+    m===nothing && return false
+    geometry=bundle["candidate_electric_sources"]["fine"]["geometry"]
+    get(row,"geometry_sha256",nothing)==geometry==get(row,"installed_geometry_sha256",geometry) || return false
+    traces=get(row,"refinement_observations",nothing)
+    traces isa Union{NamedTuple,AbstractDict} || return false
+    try
+        for (k,level) in ((:electric_trace,"fine"),(:coarse_electric_trace,"coarse"))
+            trace=traces isa NamedTuple ? get(traces,k,nothing) : get(traces,String(k),nothing)
+            trace isa Union{NamedTuple,AbstractDict} || return false
+            Receipts.portable_mhd(reactor_meter_source(trace))==bundle["candidate_electric_sources"][level] ||
+                return false
+        end
+    catch err
+        err isa Union{ArgumentError,KeyError,BoundsError,TypeError,MethodError,ErrorException} || rethrow()
+        return false
+    end
+    original=reactor_review_power(get(row,"power_uncertainty",nothing))
+    original!==nothing && original==bundle["candidate_meter"] &&
+        get(get(row,"measurements",Dict()),"Q_eng_lower",nothing)==m.lower
+end
+
 const K_DIVERSITY_METRICS = ("TBR_lower","worst_magnet_margin","target_heat_flux_W_m2",
     "ash_and_tungsten_contamination","worst_FEA_margin")
 const K_WALL_STRUCTURAL_LIMITATION = "The continuous, rigidly bonded tungsten/steel interface has linear-elastic bimetallic thermal-mismatch peaks. Segmented non-load-bearing tungsten tiles and an ASME 3S_m shakedown assessment remain for engineering refinement."
@@ -69,12 +164,12 @@ function benchmark_k_engineering_pass(row)
     margins=benchmark_k_engineering_margins(row)
     limits=get(row,"engineering_limits",Dict())
     get(row,"physical_topology",nothing) in ("cylindrical","toroidal") &&
-        all(isfinite,margins) && margins[1]>=0 && margins[2]>0 && margins[3]>0 && margins[5]>0 && margins[6]>=0 &&
+        all(isfinite,margins) && margins[1]>=0 && all(>(0),margins[2:5]) && margins[6]>=0 &&
         0<=get(limits,"wall_net_force_relative_defect",NaN)<1e-12 &&
         0<=get(limits,"wall_free_equilibrium_relative_defect",NaN)<1e-12 &&
         get(row,"minimum_neutron_histories",0)>=200_000 &&
         get(get(row,"warm_plant_discretization",Dict()),"solid_elements",0)>0 &&
-        full_candidate_conservation_passed(row) && benchmark_k_hifi_ready(row)
+        full_candidate_conservation_passed(row) && benchmark_k_live_roundtrip(row)
 end
 
 function benchmark_k_diverse(rows)
@@ -96,10 +191,61 @@ function benchmark_k_review_indices(rows,audits)
 end
 
 function benchmark_k_joint_production_pass(rows,front,engineering)
-    !isempty(engineering) && length(front)>=4 && benchmark_k_diverse(rows[front]) &&
-        all(i->benchmark_k_hifi_ready(rows[i]) && isfinite(get(rows[i],"Q_eng",NaN)),front) &&
+    !isempty(engineering) && length(front)>=4 && allunique(front) && allunique(engineering) &&
+        all(i->i in eachindex(rows),front) && issubset(engineering,front) &&
+        benchmark_k_diverse(rows[front]) && all(i->benchmark_k_engineering_pass(rows[i]),engineering) &&
+        all(i->full_candidate_conservation_passed(rows[i]) && rows[i]["fidelity"]>1 &&
+            count(r->r["fidelity"]==1 && r["id"]==rows[i]["id"] && r["family"]==rows[i]["family"] &&
+                r["coordinates"]==rows[i]["coordinates"] && r["generation"]==rows[i]["generation"],rows)==1,front) &&
+        all(i->rows[i]["physical_topology"]!="toroidal" || (
+            get(rows[i],"closed_subject",nothing)==get(get(rows[i],"closed_radial_refinement",Dict()),"subject",nothing) &&
+            closed_candidate_evidence_pass(
+            get(rows[i],"closed_radial_refinement",nothing),get(rows[i],"geometry_sha256",nothing),
+            get(rows[i],"coordinates",nothing),get(rows[i],"fine_radial_exchange_sha256",nothing))),front) &&
+        all(i->benchmark_k_live_roundtrip(rows[i]) && isfinite(get(rows[i],"Q_eng",NaN)) &&
+            benchmark_k_meter_matches(rows[i]),front) &&
         all(family->Set(r["generation"] for r in rows if r["family"]==family &&
             r["fidelity"]==1) ⊇ Set(0:2),("cylindrical","toroidal"))
+end
+
+"""Select a replayable positive result from a single qualified engineering-front row."""
+function benchmark_k_gain_witness(rows,engineering,qualified)
+    qualified || return nothing
+    F=FusionConceptStage01
+    first_witness=nothing
+    for index in engineering
+        row=rows[index]
+        benchmark_k_engineering_pass(row) || continue
+        bundle=row["mainline_hifi"]
+        review=get(bundle,"hifi_review",nothing)
+        benchmark_k_meter_matches(row) || continue
+        measurement=benchmark_k_measurement(bundle)
+        F.perturbation_window_passed(get(bundle,"capabilities",nothing);duration_s=measurement.duration_s) || continue
+        F.candidate_net_gain_evidence(get(bundle,"model_scope_net_gain",false),get(bundle,"capabilities",nothing),review;
+            candidate_only=true) || continue
+        lower=measurement.lower
+        nominal=get(row,"Q_eng",nothing)
+        F.card_number(nominal) && nominal>=lower && lower==get(row["measurements"],"Q_eng_lower",nothing) || continue
+        candidate=get(bundle,"candidate_id",nothing)
+        candidate isa AbstractString && candidate==get(get(bundle["candidate_configuration"],"case",Dict()),"id",nothing) || continue
+        witness=Dict("record_index"=>index,"record_id"=>row["id"],"candidate_id"=>candidate,
+            "concept_fingerprint"=>bundle["concept_fingerprint"],"bundle_sha256"=>F.discovery_contract_digest(bundle),
+            "Q_eng_lower"=>lower)
+        # A review under an already closed manifest takes priority. A scoped
+        # witness can be promoted only by the independent final manifest gates.
+        F.compute_expected_manifest_net_gain(bundle) && return witness
+        first_witness===nothing && (first_witness=witness)
+    end
+    first_witness
+end
+
+function benchmark_k_witness_verified(rows,witness)
+    witness!==nothing && FusionConceptStage01.compute_expected_manifest_net_gain(rows[witness["record_index"]]["mainline_hifi"])
+end
+
+function benchmark_k_gain_matches(receipt,witness)
+    get(receipt,"net_gain_witness",nothing)==witness &&
+        get(receipt,"full_physics_verified_net_gain",nothing)===benchmark_k_witness_verified(receipt["records"],witness)
 end
 
 function full_pareto_indices(rows)
@@ -236,20 +382,28 @@ function l5_full_discovery_observations(result; maximum_model_uncertainty=nothin
     end
     contamination = hasproperty(burn,:mean_metrics) ? get(burn.mean_metrics,:pollution,nothing) : nothing
     target = hasproperty(burn,:target_heat_flux_W_m2) ? burn.target_heat_flux_W_m2 : nothing
-    objective_values = (result.Q_eng_lower,result.net_electric_W,result.TBR_sampling_lower,result.worst_fea_margin,
+    # The benchmark is an input to global qualification. Restrict its
+    # local measurement to the same independently replayed candidate.
+    global_closed=get(result,:l5_full_all_physics_pillars_closed,false)
+    lower=global_closed ? result.Q_eng_lower : get(result,:candidate_Q_eng_lower,nothing)
+    measured=global_closed || (FusionConceptStage01.card_number(lower) && result.mainline_hifi!==nothing &&
+        get(get(result.mainline_hifi.bundle,"hifi_review",Dict()),"candidate_Q_eng_lower",nothing)==lower &&
+        benchmark_k_measurement(result.mainline_hifi.bundle)!==nothing)
+    objective_values = (lower,result.net_electric_W,result.TBR_sampling_lower,result.worst_fea_margin,
         worst_magnet_margin,target,contamination,maximum_model_uncertainty)
     observed = Dict{String,Float64}()
     for (key,value) in zip(L5_FULL_OBJECTIVES,objective_values)
         value isa Real && isfinite(value) && (observed[key]=Float64(value))
     end
-    if !get(result,:l5_full_all_physics_pillars_closed,false)
-        # A sampling-only TBR limit and finite-window electricity remain diagnostics.
+    if !measured
+        # Finite-window bounds are diagnostics, never Pareto coordinates.
+        pop!(observed,"Q_eng_lower",nothing)
         pop!(observed,"TBR_lower",nothing)
         pop!(observed,"net_electric_W",nothing)
     end
     balances = Dict(k=>v for (k,v) in result.five_domain_relative_defects if v !== nothing)
     (; observations=observed, balances, limitations=result.limitations,
-        all_pillars_closed=get(result,:l5_full_all_physics_pillars_closed,false))
+        all_pillars_closed=measured)
 end
 
 """Evaluate bounded physical declarations in parallel and retain incomplete evidence.
@@ -310,6 +464,19 @@ function async_discovery(seeds; fidelities, generations=2, proposals_per_family=
                                 on_checkpoint(checkpoint)
                             end
                         end
+                        if joint_design && hasproperty(design,:assembly) && hasproperty(design.assembly,:geometry_sha256)
+                            row["installed_geometry_sha256"]=design.assembly.geometry_sha256
+                            row["partition_open_targets_requested"]=get(get(fidelity,:plant,NamedTuple()),:partition_open_targets,false)
+                        end
+                        if joint_design && hasproperty(design,:closed_refinement_subject)
+                            row["closed_subject"]=design.closed_refinement_subject
+                            previous=get(design,:on_flux_rejection,nothing)
+                            function capture_interface(data)
+                                row["last_rejected_kinetic_interface"]=Receipts.portable_mhd(data)
+                                previous===nothing || previous(data)
+                            end
+                            design=merge(design,(;on_flux_rejection=capture_interface))
+                        end
                         design=merge(design,(;case_evidence))
                     end
                     progress=(stage,seconds)->begin
@@ -332,6 +499,11 @@ function async_discovery(seeds; fidelities, generations=2, proposals_per_family=
                     window===nothing || (row["operating_window"]=window)
                     trace=get(result,:kinetic_trace,nothing)
                     trace===nothing || (row["same_candidate_kinetic_trace"]=trace)
+                    closed_refinement=get(result,:closed_refinement,nothing)
+                    if closed_refinement!==nothing
+                        row["closed_radial_refinement"]=closed_refinement
+                        row["fine_radial_exchange_sha256"]=result.fine_exchange_sha256
+                    end
                     mesh=get(result,:spatial_discretization,nothing)
                     mesh===nothing || (row["warm_plant_discretization"]=Receipts.portable_mhd(mesh))
                     raw_transports=get(result,:raw_transports,[])
@@ -379,15 +551,25 @@ function async_discovery(seeds; fidelities, generations=2, proposals_per_family=
                             "gross_electric_interval_W"=>collect(dec.gross_electric_interval_W))
                     end
                     hifi=get(result,:mainline_hifi,nothing)
-                    hifi===nothing || (row["mainline_hifi"]=hifi.bundle)
+                    if hifi!==nothing
+                        row["mainline_hifi"]=hifi.bundle
+                        row["full_physics_verified_net_gain"]=get(result,:full_physics_verified_net_gain,false) &&
+                            FusionConceptStage01.compute_expected_manifest_net_gain(hifi.bundle)
+                    end
                     row["measurements"]=metrics.observations
                     for key in ("Q_eng_lower","worst_magnet_margin")
                         haskey(metrics.observations,key) && (row[key]=metrics.observations[key])
                     end
                     row["known_domain_relative_defects"]=Dict(k=>v for (k,v) in result.five_domain_relative_defects if v!==nothing)
                     row["limitations"]=joint_design ? unique([metrics.limitations;K_WALL_STRUCTURAL_LIMITATION]) : metrics.limitations
-                    row["all_pillars_closed"]=metrics.all_pillars_closed && result.l5_full_all_physics_pillars_closed
+                    row["all_pillars_closed"]=metrics.all_pillars_closed && (result.l5_full_all_physics_pillars_closed ||
+                        (get(result,:candidate_Q_eng_lower,nothing)!==nothing && hifi!==nothing &&
+                            get(metrics.observations,"Q_eng_lower",nothing)==result.candidate_Q_eng_lower &&
+                            benchmark_k_measurement(hifi.bundle)!==nothing))
+                    row["manifest_physics_pillars_closed"]=result.l5_full_all_physics_pillars_closed
                     row["five_domain_balances_passed"]=result.five_domain_balances_passed
+                    ledger=get(get(result,:reactor_energy,(;)),:ledger,nothing)
+                    ledger===nothing || (row["reactor_energy_ledger"]=ledger)
                     floors=full_floor_evidence(result)
                     row["numerical_floor_injection_by_stage_J"]=floors
                     if length(floors)==length(L5_FULL_FLOOR_STAGES) &&
@@ -411,6 +593,10 @@ function async_discovery(seeds; fidelities, generations=2, proposals_per_family=
                     if err isa DomainError && err.val isa NamedTuple
                         measurements=Dict(string(k)=>v for (k,v) in pairs(err.val)
                             if v isa Real && !(v isa Bool) && isfinite(v))
+                        if err.msg==SOL_RETURN_CAPACITY_REASON && hasproperty(err.val,:first_bin)
+                            measurements=Dict{String,Any}(measurements)
+                            measurements["first_bin"]=Receipts.portable_mhd(err.val.first_bin)
+                        end
                         isempty(measurements) || (row["domain_error_measurements"]=measurements)
                     end
                 end
@@ -477,7 +663,9 @@ function async_discovery(seeds; fidelities, generations=2, proposals_per_family=
     audited=findall(row->row["fidelity"]==length(fidelities),records)
     indices,engineering_front=joint_design ? benchmark_k_review_indices(records,audited) :
         (audited[full_pareto_indices(records[audited])],Int[])
+    qualified=joint_design && benchmark_k_joint_production_pass(records,indices,engineering_front)
+    witness=benchmark_k_gain_witness(records,engineering_front,qualified)
     (; records, front_indices=indices, engineering_front_indices=engineering_front, objective_names=collect(L5_FULL_OBJECTIVES),
         families_represented=sort!(unique([records[i]["family"] for i in indices])),
-        full_physics_verified_net_gain=false)
+        net_gain_witness=witness,production_search_qualified=qualified,full_physics_verified_net_gain=benchmark_k_witness_verified(records,witness))
 end

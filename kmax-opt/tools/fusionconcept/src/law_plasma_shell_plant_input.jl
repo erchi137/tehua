@@ -1,3 +1,20 @@
+# The legacy service aggregate excludes magnets and throughput-dependent pumps.
+function shell_fixed_services_W(plant)
+    keys=("tritium_processing_W","vacuum_W","utilities_W")
+    if haskey(plant,"fixed_services_W")
+        power=plant["fixed_services_W"]
+        power isa Real && !(power isa Bool) && isfinite(power) && power>=0 &&
+            !any(k->haskey(plant,k),keys) ||
+            throw(ArgumentError("fixed_services_W must be a nonnegative aggregate without duplicate components"))
+        return Float64(power)
+    end
+    any(k->haskey(plant,k),keys) || return 1e6
+    all(k->haskey(plant,k) && plant[k] isa Real && !(plant[k] isa Bool) &&
+        isfinite(plant[k]) && plant[k]>=0,keys) ||
+        throw(ArgumentError("declare tritium processing, vacuum and utilities together in W"))
+    sum(k->Float64(plant[k]),keys)
+end
+
 function bind_shell_plant_observations!(config,scenario,geometry,magnet,neutron_transport,blanket,
         fuel,has_fuel,plant,neutron_e,he,ne,ue,ui,local_field,thermal_exhaust,plant_heat,
         sem,observations,parameter,compute,integrate,average,obs,sum_cell_powers,store,
@@ -17,7 +34,7 @@ function bind_shell_plant_observations!(config,scenario,geometry,magnet,neutron_
     if neutron_e!==nothing && (neutron_transport!==nothing || blanket!==nothing || haskey(g,"first_wall_radius_m"))
         wall=hasproperty(neutron_transport,:breeding_error) ? nothing : shell_first_wall(g,geometry)
         exact=(0.0,0.0)
-        if fuel===nothing
+        if fuel===nothing || (neutron_transport!==nothing && get(neutron_transport,:coupled_neutron_gamma,false))
             wall_basis="Represented first-wall surface and neutron transport at the declared reaction birth energy"
             obs("first_wall_neutron_power",integrate("integrated_neutron_transit","process:neutron_transit","W"),
                 wall_basis;bounds=exact,unit="W")
@@ -72,8 +89,11 @@ function bind_shell_plant_observations!(config,scenario,geometry,magnet,neutron_
                 observations["tritium_breeding_rate"]["cell_integral_parameter"]="cell_volume"
                 observations["tritium_breeding_rate"]["multiplier"]=blanket.coverage*blanket.local_yield
             else
+                per_particle=hasproperty(neutron_transport,:source_shell_energies_eV) ?
+                    neutron_transport.source_shell_energies_eV.*BENCHMARK_EV :
+                    get(neutron_transport,:source_neutron_energy_eV,neutron_e/BENCHMARK_EV)*BENCHMARK_EV
                 flux=compute("neutron_transit_count_rate",["p"=>"process:neutron_transit",
-                        "energy"=>parameter("neutron_energy_per_particle","J",neutron_e)],
+                        "energy"=>parameter("neutron_energy_per_particle","J",per_particle;shape=per_particle isa Real ? "scalar" : "cells")],
                     "out"=>benchmark_node("divide","1/(m^3 s)","cells","\$p","\$energy"))
                 weighted=compute("tritium_production_density",["r"=>flux,
                     "yield"=>parameter("ray_tritium_yield","1",neutron_transport.tritium_yield;shape="cells")],
@@ -92,8 +112,15 @@ function bind_shell_plant_observations!(config,scenario,geometry,magnet,neutron_
         isfinite(τ) && τ>0 || throw(ArgumentError("plant utility heat rejection time must be positive"))
         heat=integrate("plant_thermal_throughput",sum_cell_powers("plant_heat_exhaust_density",plant_heat),"W")
         magnetic_energy=sum(v.*local_field.^2)/(2BENCHMARK_MU0)
-        fixed_W=magnet===nothing ? 1e6+0.001magnetic_energy :
-            1e6+magnet.ohmic+magnet.refrigeration_ratio*magnet.cold_static_W
+        services_W=shell_fixed_services_W(plant)
+        lead=magnet===nothing ? 0. : fixed_lead_service_W(magnet)
+        if haskey(plant,"lead_electric_W")
+            declared=plant["lead_electric_W"]
+            card_number(declared) && isapprox(declared,lead;rtol=1e-12,atol=0.) ||
+                throw(ArgumentError("plant lead draw differs from the fixed winding supply"))
+        end
+        fixed_W=magnet===nothing ? services_W+0.001magnetic_energy :
+            services_W+magnet.ohmic+lead+magnet.refrigeration_ratio*magnet.cold_static_W
         magnet===nothing || bind_winding_observations!(g,magnet,parameter,compute,obs)
         aux_refs=["p"=>heat,"v"=>"parameter:volume",
                 "base"=>parameter("plant_service_and_magnet_draw","W",fixed_W),

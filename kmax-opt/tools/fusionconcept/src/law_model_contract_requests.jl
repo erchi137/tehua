@@ -70,6 +70,43 @@ function discovery_assessment_binding(proposal,mission,mission_digest=discovery_
         "model_library_sha256"=>mission["model_library_fingerprint"])
 end
 
+function engineering_release(name,c)
+    haskey(HIFI_ENGINEERING_UNITS,name) && c isa AbstractDict &&
+        (haskey(c,"independent_measurement") ||
+        (get(c,"model","")=="l5_plant_3d_fea_bop" &&
+         (get(c,"status","")=="met" || card_number(get(c,"margin_lower",nothing)) ||
+          haskey(get(c,"selection",Dict()),"correction_proof_sha256"))))
+end
+
+function uses_independent_release(row)
+    get(get(row,"shear_transport_validation",Dict()),"status","")=="independently_enclosed" ||
+        any(engineering_release(k,v) for (k,v) in get(row,"constraints",Dict()))
+end
+
+function verify_engineering_release(name,c,config,task)
+    measured=get(c,"independent_measurement",nothing)
+    measured isa AbstractDict || return false
+    bound=measured["bound"]
+    error=measured["model_error"]
+    selected=get(c,"selection",Dict())
+    subject=original_hifi_subject(config,get(selected,"input_case_label",nothing))
+    error["concept_fingerprint"]==discovery_contract_digest(subject) &&
+        error["mainline_task_sha256"]==concept_task_digest(task,config) &&
+        bound["time_start_s"]==0 && bound["time_end_s"]==task.duration_s &&
+        validated_engineering_upper(name,bound,error) || return false
+    if !isempty(selected)
+        selected["model_error"]==error && selected["id"]==c["hifi_attachment"] || return false
+        if haskey(selected,"corrected_measurements")
+            proof=error["validations"][name]
+            get(selected,"correction_proof_sha256","")==discovery_contract_digest(proof) || return false
+            corrections=get(proof["independent_reference"],"invalidated_measurements",Dict())
+            all(id->haskey(corrections,id),selected["corrected_measurements"]) || return false
+        end
+    end
+    actual=hifi_engineering_constraints(Dict(name=>bound),error,c["hifi_attachment"])[name]
+    actual==filter(p->first(p)!="selection",c)
+end
+
 function verify_discovery_assessment(row,proposal,mission,mission_digest=discovery_mission_digest(mission))
     id=proposal["proposal"]["id"]
     config=get(proposal,"concept",Dict())
@@ -94,6 +131,43 @@ function verify_discovery_assessment(row,proposal,mission,mission_digest=discove
         throw(ArgumentError("checkpoint assessment binding differs for $id"))
     all(get(row,k,nothing)==v for (k,v) in proposal["proposal"]) ||
         throw(ArgumentError("checkpoint assessment lineage differs for $id"))
+    for (name,c) in get(row,"constraints",Dict())
+        engineering_release(name,c) || continue
+        verify_engineering_release(name,c,config,discovery_concept_task(mission)) ||
+            throw(ArgumentError("checkpoint engineering validation is missing or stale for $id/$name"))
+    end
+    evidence=get(row,"effective_evidence",Dict())
+    complete=get(get(row,"joint_support_evidence",Dict()),"all_computed",false)===true
+    if complete || (haskey(row,"support_plan") && get(evidence,"active_dependencies_known",false)===true)
+        task=discovery_concept_task(mission)
+        concept_dependency_support_complete(row;task,config) ||
+            throw(ArgumentError("checkpoint support disagrees with the mission for $id"))
+        cards=get(mission,"model_library_cards",nothing)
+        if cards!==nothing && haskey(evidence,"active_dependencies")
+            all(get(cards,k,nothing)==v for (k,v) in evidence["active_dependencies"]) ||
+                throw(ArgumentError("checkpoint support uses different model cards for $id"))
+        end
+    end
+    shear=get(get(config,"transport",Dict()),"radial_model","")=="classical_shear"
+    if get(get(row,"shear_transport_validation",Dict()),"status","")=="independently_enclosed" ||
+            (shear && concept_dependency_support_complete(row) &&
+             !haskey(get(row,"process_model_gaps",Dict()),SHEAR_PROCESS_CATEGORY))
+        shear && concept_dependency_support_complete(row) ||
+            throw(ArgumentError("checkpoint shear support is incomplete for $id"))
+        # Rebuild any claimed release from the mounted checkpoint index and
+        # the current independent reference set, including after withdrawal.
+        task=discovery_concept_task(mission)
+        claimed=get(row,"shear_transport_validation",Dict())
+        observations=[get(s["transport"],"shear_evidence",Dict()) for s in row["support"]]
+        cards=get(mission,"model_library_cards",Dict())
+        plan=[(;radial=p["radial"],error_sample=p["error_sample"]) for p in row["support_plan"]]
+        get(claimed,"status","")=="independently_enclosed" &&
+            all(length(get(x,"observations",[]))==s["step_count"]+1 for (x,s) in zip(observations,row["support"])) &&
+            all(x->get(x,"status","")=="numerical_only" && haskey(cards,x["card_id"]) &&
+                cards[x["card_id"]]==x["card_sha256"],observations) &&
+            claimed==shear_observation_review(concept_config(config,task),task,plan,observations) ||
+            throw(ArgumentError("checkpoint transport validation is missing or stale for $id"))
+    end
     row
 end
 
@@ -409,7 +483,14 @@ function request_receipts(derive,cache,directory,id,context,read_mission)
         cache.hits+=1
         existing.derived
     else
-        derive(TOML.parse(String(bytes[1])),TOML.parse(String(bytes[2])))
+        row=TOML.parse(String(bytes[2]))
+        # A released interval depends on mutable external originals, not
+        # only on these two files. Revisit it even on byte-identical reuse.
+        if uses_independent_release(row)
+            delete!(cache.entries,id)
+            return derive(TOML.parse(String(bytes[1])),row)
+        end
+        derive(TOML.parse(String(bytes[1])),row)
     end
     cache.entries[id]=(;key,stat_stamp,derived)
     derived
@@ -438,7 +519,9 @@ function model_contract_requests(directory::AbstractString;attempt_budget=8,cach
             request_receipts(working,directory,id,(context,needs_graph),read_mission) do proposal,row
                 assembly_failure=task.require_engineering_bounds && get(row,"bucket","")=="hard_reject" &&
                     get(get(row,"candidate_failure",Dict()),"phase","")=="assembly"
-                (cache!==nothing || assembly_failure) && verify_discovery_assessment(row,proposal,mission,context[3])
+                complete=get(get(row,"joint_support_evidence",Dict()),"all_computed",false)===true
+                (complete || cache!==nothing || assembly_failure || uses_independent_release(row)) &&
+                    verify_discovery_assessment(row,proposal,mission,context[3])
                 supports=[s["temperatures"] for s in get(row,"support",[]) if haskey(s,"temperatures")]
                 thermal=isempty(supports) ? nothing : Dict(k=>collect(extrema(v for s in supports if haskey(s,k)
                     for v in s[k])) for k in union(keys.(supports)...))
@@ -453,6 +536,11 @@ function model_contract_requests(directory::AbstractString;attempt_budget=8,cach
                         working.assembled+=1
                         sem=proposal_semantic_input(proposal,task)
                         compiled=sem===nothing ? nothing : compile_card_context(sem,id)
+                        if complete && context[1]==context[2] && compiled!==nothing &&
+                                isempty(get(get(row,"effective_evidence",Dict()),"attachments",Dict()))
+                            concept_dependency_support_complete(row;task,config=proposal["concept"],compilation=compiled) ||
+                                throw(ArgumentError("model request support differs from compiled operators for $id"))
+                        end
                         data[:signatures]=compiled===nothing ? Dict() :
                             Dict(p["id"]=>closure_request_signature(p,compiled) for p in card_process_slots(sem))
                         data[:semantic]=sem===nothing || cache===nothing ? sem : model_contract_graph(sem)
@@ -723,7 +811,7 @@ function write_model_toml(path,row)
     try
         TOML.print(io,row;sorted=true)
         close(io)
-        mv(temp,path;force=true)
+        Base.Filesystem.rename(temp,path)
     finally
         isopen(io) && close(io)
         isfile(temp) && rm(temp)
@@ -744,7 +832,7 @@ function replenish_model_library!(requests,staged,directory;attempt_budget=8)
         new_attachments=Dict{String,Vector{UInt8}}()
         accepted=Set{Tuple{String,String}}()
         published=isempty(index) ? Dict() : library_bytes(directory,index)
-        cards=NamedTuple[prepare_model_card(raw,index[id]) for (id,raw) in published if !haskey(loaded_model_cards(),id)]
+        cards=NamedTuple[prepare_model_card(raw,index[id];published_process=true) for (id,raw) in published if !haskey(loaded_model_cards(),id)]
         new_cards=Dict{String,Vector{UInt8}}()
         attempts=Dict{String,Any}[]
         used=Dict{Tuple{String,String},Int}()

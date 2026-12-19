@@ -122,7 +122,7 @@ function benchmark_k_validate_wall_mounts(mesh,constraints;require_connected=fal
     constraints
 end
 
-const K_UNRESTRAINED_WARM_MESH = "closed wall raster has unrestrained rigid components"
+const K_UNRESTRAINED_WARM_MESH = "wall raster has unrestrained rigid components"
 
 function benchmark_k_validate_closed_wall_contacts(solid,constraints)
     mesh=solid.mesh
@@ -151,42 +151,46 @@ function benchmark_k_validate_closed_wall_contacts(solid,constraints)
             parents[max(a,b)]=min(a,b)
         end
     end
+    parts=root.(eachindex(parents))
+    ids=Dict(component=>i for (i,component) in enumerate(unique(parts)))
     owner=zeros(Int,size(mesh.coordinates,2))
-    shared=falses(length(owner))
+    ties=Set{Tuple{Int,Int}}()
     for element in axes(mesh.cells,2),node in view(mesh.cells,:,element)
-        component=root(element)
+        component=ids[parts[element]]
         if iszero(owner[node])
             owner[node]=component
         elseif owner[node]!=component
-            shared[node]=true
+            push!(ties,(node,component))
         end
     end
-    component_dofs=Dict(component=>BitSet() for component in unique!(root.(parents)))
-    for element in axes(mesh.cells,2),node in view(mesh.cells,:,element)
-        allowed=component_dofs[root(element)]
-        for dof in 3node-2:3node
-            (shared[node] || haskey(constraints,dof)) && push!(allowed,dof)
+    # Each volume-connected block has six rigid motions. A shared node ties
+    # the displacements of two blocks to each other. Only a bearing ties a
+    # displacement to ground.
+    origin=vec(minimum(mesh.coordinates;dims=2))
+    span=maximum(vec(maximum(mesh.coordinates;dims=2)).-origin)
+    rows=Int[];columns=Int[];values=Float64[]
+    function motion!(row,component,node,a,orientation)
+        x,y,z=(view(mesh.coordinates,:,node).-origin)./span
+        rotation=(a==2 ? -z : a==3 ? y : 0.,a==1 ? z : a==3 ? -x : 0.,a==1 ? -y : a==2 ? x : 0.)
+        for (col,value) in ((a,1.),(4,rotation[1]),(5,rotation[2]),(6,rotation[3]))
+            iszero(value) && continue
+            push!(rows,row);push!(columns,6(component-1)+col);push!(values,orientation*value)
         end
     end
-    function restrained_modes(dofs)
-        isempty(dofs) && return 0
-        reference=view(mesh.coordinates,:,cld(first(dofs),3))
-        motion=zeros(length(dofs),6)
-        for (j,dof) in enumerate(dofs)
-            a=mod1(dof,3)
-            x,y,z=view(mesh.coordinates,:,cld(dof,3)).-reference
-            motion[j,a]=1.
-            motion[j,4]=a==2 ? -z : a==3 ? y : 0.
-            motion[j,5]=a==1 ? z : a==3 ? -x : 0.
-            motion[j,6]=a==1 ? -y : a==2 ? x : 0.
-        end
-        rank(motion)
+    row=0
+    for dof in sort!(collect(keys(constraints)))
+        node=cld(dof,3);row+=1
+        motion!(row,owner[node],node,mod1(dof,3),1)
     end
-    # Fixing every interface node gives each face-connected block the strongest
-    # support possible in this mesh. A remaining rigid mode is a mechanism.
-    missing=sum(dofs->6-restrained_modes(dofs),values(component_dofs))
+    for (node,component) in sort!(collect(ties)),axis in 1:3
+        row+=1
+        motion!(row,component,node,axis,1)
+        motion!(row,owner[node],node,axis,-1)
+    end
+    modes=6length(ids)
+    missing=iszero(row) ? modes : modes-rank(qr(sparse(rows,columns,values,row,modes)))
     iszero(missing) || throw(DomainError((;unrestrained_modes_at_least=missing,
-        face_connected_components=length(component_dofs)),K_UNRESTRAINED_WARM_MESH))
+        face_connected_components=length(ids)),K_UNRESTRAINED_WARM_MESH))
     constraints
 end
 
@@ -353,6 +357,18 @@ function benchmark_k_support_clears_solid(segment,solid,clearance_m)
     !N.contains_point(solid,first(segment.points))
 end
 
+# Kinematic boundary already used for the independently cooled K rings.
+# Datum is the centroid of the actual polygon, not the reactor origin.
+function winding_anchor_boundary(coil,stations,components,frame,shrink)
+    if frame=="fixed"
+        return (point,station,node)->station in stations ? components : ()
+    end
+    frame=="cooled_support_ring" || throw(ArgumentError("unknown winding anchor frame"))
+    isfinite(shrink) && -1<shrink<=0 || throw(ArgumentError("invalid free support contraction"))
+    datum=vec(sum(coil.vertices_m;dims=2))/size(coil.vertices_m,2)
+    (point,station,node)->station in stations ? Tuple(k=>shrink*(point[k]-datum[k]) for k in components) : ()
+end
+
 function benchmark_k_cooled_winding_support(assembly,mapping;
     support_half_width_m,assembly_temperature_K=300.,pad_count=4,port_rays=(),
     support_alignment=:transported)
@@ -434,9 +450,8 @@ function benchmark_k_cooled_winding_support(assembly,mapping;
         vertices=coil.vertices_m
         count=size(vertices,2)
         pad_count<=count || throw(ArgumentError("winding support pads exceed the physical coil stations"))
-        datum=vec(sum(vertices;dims=2))/count
         pads=[1+fld(i*count,pad_count) for i in 0:pad_count-1]
-        anchor=(point,station,node)->station in pads ? Tuple(k=>shrink*(point[k]-datum[k]) for k in 1:3) : ()
+        anchor=winding_anchor_boundary(coil,pads,1:3,"cooled_support_ring",shrink)
         (;mesh_parameters=(;support_half_width_m=width),axis_radius_m,winding_material=winding,support_material=support,pads,
             settings=(;assembly_temperature_K,operating_temperature_K=cold,anchor,mainline_design=engineering,mainline_build=build))
     end
@@ -555,8 +570,10 @@ function benchmark_k_warm_plant(assembly,plant;maximum_cell_m,core_cells,support
     streams=get(plant.parameters,:primary_streams,NamedTuple[])
     isempty(get(plant,:channels,NamedTuple[])) && isempty(streams) && all(isempty,values(connections)) ||
         throw(ArgumentError("the refined plant requires physical coolant passages instead of pre-indexed thermal connections"))
-    open_partition=partition_open_targets && mapping!==nothing && mapping.geometry["metric"]=="cylindrical" &&
-        hasproperty(card,:axial_target_blocks)
+    open_partition=partition_open_targets && mapping!==nothing && mapping.geometry["metric"]=="cylindrical"
+    open_partition && (!hasproperty(card,:axial_target_blocks) || isempty(card.axial_target_blocks) ||
+        axial_vessel_endpoint_refinement_m!==nothing) &&
+        throw(ArgumentError("independent target grids require isolated blocks without unrepresented vessel endpoint planes"))
     closed_partition=closed && partition_closed_targets
     closed_partition && !hasproperty(card,:closed_target_blocks) &&
         throw(ArgumentError("closed thermal partition needs declared isolated limiter blocks"))
@@ -588,23 +605,24 @@ function benchmark_k_warm_plant(assembly,plant;maximum_cell_m,core_cells,support
             end
             anchors=map(eachindex(solids)) do i
                 solid=solids[i]
-                if i>body_count
+                fixed=if i>body_count
                     anchor=card.wall_anchors[i-body_count]
                     expansion_mounts ? benchmark_k_sliding_target_mount(solid,anchor) :
                         benchmark_k_wall_anchors(solid.mesh,[anchor])
                 elseif compact
                     benchmark_k_open_body_anchors(solid,warm.parts[i],assembly;outer=i==2,expansion_mounts)
                 else
-                    fixed=benchmark_k_wall_anchors(solid.mesh,card.wall_anchors[target_count+1:end])
-                    closed_partition ? benchmark_k_validate_closed_wall_contacts(solid,fixed) : fixed
+                    benchmark_k_wall_anchors(solid.mesh,card.wall_anchors[target_count+1:end])
                 end
+                benchmark_k_validate_closed_wall_contacts(solid,fixed)
             end
             return (;warm,solids,anchors,spacing)
         end
         warm=benchmark_k_warm_mesh(assembly;maximum_cell_m=spacing,required_edges=edges,
             axial_refinement_planes=vessel_ends,axial_refinement_reach_m=axial_vessel_endpoint_refinement_m)
         solids=Plant.solid_thermal_mesh(warm.grid,[(assembly.region_roles[r]!=:coolant) for r in warm.cell_regions])
-        (;warm,solids,anchors=benchmark_k_wall_anchors(solids.mesh,card.wall_anchors),spacing)
+        fixed=benchmark_k_wall_anchors(solids.mesh,card.wall_anchors)
+        (;warm,solids,anchors=benchmark_k_validate_closed_wall_contacts(solids,fixed),spacing)
     end
     selected=try
         anchored_mesh(maximum_cell_m)
@@ -653,7 +671,11 @@ function benchmark_k_warm_plant(assembly,plant;maximum_cell_m,core_cells,support
         wall_model=map(eachindex(solids)) do i
             solid=solids[i]
             materials=[card.elastic_materials[names[cell+grid.cell_offsets[i]]] for cell in solid.thermal_cells]
-            direct_factor_budget_bytes=closed_partition && i<=warm.body_part_count ? closed_wall_direct_factor_budget_bytes : 4*1024^3
+            direct_factor_budget_bytes=if i<=warm.body_part_count
+                closed_partition ? closed_wall_direct_factor_budget_bytes : max(4*1024^3,open_wall_direct_factor_budget_bytes)
+            else
+                4*1024^3
+            end
             (;solid,materials,settings=(;reference_temperature_K=card.wall_reference_K,
                 dirichlet=anchors[i],direct_factor_budget_bytes,equilibrate_direct=closed_partition))
         end
@@ -686,10 +708,18 @@ function benchmark_k_warm_plant(assembly,plant;maximum_cell_m,core_cells,support
         throw(ArgumentError("physical material temperature windows are required on the warm mesh"))
     target_faces=if hasproperty(card,:toroidal_reference_target_area_m2)
         reference_toroidal_target(warm,assembly,card.toroidal_reference_target_area_m2)
+    elseif hasproperty(card,:cylindrical_reference_target_area_m2)
+        reference_cylindrical_target(warm,assembly,card.cylindrical_reference_target_area_m2)
     else
         benchmark_k_receiver_faces(warm,card.target_patches)
     end
     wall_power_ports=Dict(name=>benchmark_k_receiver_faces(warm,patches) for (name,patches) in card.wall_power_patches)
+    if hasproperty(card,:radial_heat_receiver)
+        radial_faces=cylindrical_wall_receiver(warm,assembly)
+        for name in ("ion_radial_loss","electron_radial_loss")
+            wall_power_ports[name]=radial_faces
+        end
+    end
     embedded=benchmark_k_coolant_paths(warm,card.layout.passages)
     embedded_coolant=merge(embedded,(;external_loops=card.external_loops))
     parameters=merge(plant.parameters,(;grid,conductivity_W_m_K=conductivity,wall_model,winding_models,
@@ -715,6 +745,26 @@ function benchmark_k_warm_plant(assembly,plant;maximum_cell_m,core_cells,support
         (;boundary_faces=length(connections.boundaries),
             projected_area_m2=sum(grid.boundary[face].area_m2 for (face,_,_) in connections.boundaries))))))
     support_inputs===nothing || (evidence=merge(evidence,(;winding_support=support_inputs.evidence)))
+    # Compare the two declared cold boundaries without adding an unknown
+    # fraction of lead heat twice to an explicit aggregate.
+    if mapping!==nothing && hasproperty(mapping,:magnet) && hasproperty(mapping.magnet,:lead_W)
+        m=mapping.magnet
+        s=reactor_lead_services(parameters.power_services,mapping)
+        parameters=merge(parameters,(;power_services=s))
+        factor=(s.ambient_temperature_K/s.cold_temperature_K-1)/s.cryogenic_second_law_efficiency
+        mode=get(plant,:refrigerator,nothing)
+        if mode!==nothing
+            expected=FusionConceptStage01.benchmark_refrigerator(m,mapping.geometry["magnet_engineering"],mode)
+            all(k->getproperty(s,k)==getproperty(expected,k),keys(expected)) ||
+                throw(ArgumentError("K service boundary differs from selected refrigerator"))
+        end
+        cold_boundary=(;refrigerator=something(mode,"explicit"),s.cold_temperature_K,s.ambient_temperature_K,
+            s.cryogenic_second_law_efficiency,m.refrigeration_ratio,m.lead_W,m.lead_electric_W,m.static_W,m.cold_static_W,s.cold_static_heat_W,
+            mainline_refrigeration_W=m.cold_static_W*m.refrigeration_ratio,
+            plant_refrigeration_W=s.cold_static_heat_W*factor,
+            cold_difference_W=s.cold_static_heat_W-m.cold_static_W)
+        evidence=merge(evidence,(;cold_boundary))
+    end
     measurements=get(card,:warm_cooling_measurements,nothing)
     measurements===nothing || (evidence=merge(evidence,(;warm_cooling_measurements=measurements)))
     merge(plant,(;parameters,channels=NamedTuple[],target_faces,wall_power_ports,embedded_coolant,

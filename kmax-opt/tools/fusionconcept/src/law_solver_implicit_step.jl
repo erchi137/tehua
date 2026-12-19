@@ -23,7 +23,7 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
                              on_linearization::Union{Nothing,Function}=nothing,
                              step_method::Symbol=:backward_euler, previous_evaluation::Union{Nothing,Evaluation}=nothing,
                              linearization_cache::Union{Nothing,Ref}=nothing,column_rows=nothing,rate_columns=nothing,
-                             capture_step_traces::Bool=true)
+                             capture_step_traces::Bool=true,compensate_inventories::Bool=false)
     linear_solver in (:dense_reference,:sparse_lu) || throw(ArgumentError("unsupported linear solver: $linear_solver"))
     isfinite(dt) && dt > 0 || throw(ArgumentError("implicit step size must be finite and positive"))
     mathematical_trial || validate_numerical_step_contract(candidate,dt)
@@ -39,6 +39,8 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
     require_implicit_step_method(step_method)
     trapezoid=step_method===:implicit_trapezoid
     if trapezoid
+        !mathematical_trial && !isempty(numerical_step_contracts(candidate)) &&
+            throw(ArgumentError("implicit Euler step contracts are incompatible with implicit trapezoid"))
         previous_evaluation!==nothing && previous_evaluation.candidate_id==candidate.id &&
             previous_evaluation.y==yprev && length(previous_evaluation.ydot)==index.differential_count &&
             all(isfinite,previous_evaluation.ydot) &&
@@ -74,7 +76,9 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
     if trapezoid
         for block in index.blocks
             block.rate_range===nothing && continue
-            get(candidate.operators[block.operator_id].metadata,"quantity","")=="geometry_displacement" || continue
+            quantity=get(candidate.operators[block.operator_id].metadata,"quantity","")
+            quantity=="geometry_displacement" || (compensate_inventories &&
+                quantity in ("species_density","energy_density","charge_density","momentum_density","energy")) || continue
             append!(compensated,block.value_range)
         end
     end
@@ -147,7 +151,11 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
     initial = physical_initial===nothing ? try assemble_residual(candidate, rates, y, time;
         plan=execution,residual_trial=true,capture_traces=!trapezoid) catch err
         (is_physical_input_error(err) || err isa Union{SingularException,LinearAlgebra.LAPACKException}) || rethrow()
-        return _law_failure(index, y, time, :invalid, sprint(showerror, err))
+        # A state predictor may respect scalar bounds while sending, for
+        # example, heat back into a one-way exhaust. Only a trial-domain
+        # error is retryable. Structural input errors stay fatal.
+        status=err isa DomainError && initial_guess!==nothing ? :out_of_domain : :invalid
+        return _law_failure(index, y, time, status, sprint(showerror, err))
     end : physical_initial
     rowscale = try residual_row_scales(candidate, initial; plan=execution) catch err
         (is_physical_input_error(err) || err isa Union{SingularException,LinearAlgebra.LAPACKException}) || rethrow()
@@ -317,7 +325,7 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
                             _law_sum_roundoff(origin[j],increment(z,j),y[j])
                         if (y[j]==lower[j] && roundoff[j]<0) || (y[j]==upper[j] && roundoff[j]>0)
                             return _law_failure(index,y,time,:out_of_domain,
-                                "compensated displacement violates its state bound",iteration,original_norm,
+                                "compensated increment violates its state bound",iteration,original_norm,
                                 copy(ev.residual),ev,trace)
                         end
                     end
@@ -840,6 +848,30 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
             else
                 push!(trace, (event=:backtrack, iteration=iteration + 1,
                               alpha=alpha, residual_norm=Inf, reason="trial violates state bounds"))
+                # A root near an empty pool can put the full Newton trial
+                # just beyond the face for many successive iterations.
+                # Try the interior fraction of the feasible ray before
+                # halving. Never project the state or change the merit test.
+                if backtrack==0 && search_refinement===nothing
+                    limit=Inf
+                    face=0
+                    for i in eachindex(z)
+                        iszero(dz[i]) && continue
+                        bound=dz[i]>0 ? scaled_upper[i] : scaled_lower[i]
+                        distance=(bound-z[i])/dz[i]
+                        if distance<limit
+                            limit=distance
+                            face=i
+                        end
+                    end
+                    interior=(1-sqrt(eps(Float64)))*limit
+                    if 0.5<interior<alpha
+                        push!(trace,(event=:fraction_to_boundary,iteration=iteration+1,
+                            state_index=face,limit=limit,alpha=interior))
+                        alpha=interior
+                        continue
+                    end
+                end
             end
             alpha *= 0.5
         end
@@ -848,6 +880,51 @@ function solve_implicit_step(candidate::Candidate, yprevious::AbstractVector{<:R
                 recent_linearization=nothing
                 cache[]=nothing
                 continue
+            end
+            # Near a turning point the unconstrained Newton direction can
+            # be tangent to a face of the state box. Rebuild the full
+            # derivative (including cross-column couplings), then reduce
+            # the trust radius in column-equilibrated coordinates. Only
+            # actual decrease of the original merit can restart Newton.
+            if valid_fallback===nothing
+                try
+                    A=_law_scaled_jacobian(evaluate_z,z,r;lower_bounds=scaled_lower,
+                        upper_bounds=scaled_upper,directions=state_directions)
+                    Jaug=vcat(A,aggregate_jacobian)
+                    m=size(Jaug,2)
+                    column_scale=[max(norm(c),sqrt(eps(Float64))) for c in eachcol(Jaug)]
+                    rhs=vcat(r,aggregate_defect(),zeros(m))
+                    damping=sqrt(eps(Float64))
+                    while damping<=inv(sqrt(eps(Float64)))
+                        model=vcat(Jaug,Diagonal(sqrt(damping).*column_scale))
+                        step=_law_resource_box_direction(model,zeros(0,m),rhs,Float64[],
+                            state_directions,z,scaled_lower,scaled_upper,fixed_state_indices)
+                        proposal=z.+step.direction
+                        proposal==z && break
+                        state=physical_state(proposal)
+                        damping*=16
+                        _law_in_domain(index,state,lower,upper) || continue
+                        residual=try
+                            evaluate_z(proposal)
+                        catch err
+                            is_physical_input_error(err) || rethrow()
+                            continue
+                        end
+                        value=0.5*(dot(residual,residual)+sum(abs2,aggregate_search*state))
+                        value<merit || continue
+                        cache===nothing || (cache[]=nothing)
+                        recent_linearization=nothing
+                        z,y,r,nr,merit=proposal,state,residual,norm(residual,Inf),value
+                        accepted=true
+                        push!(trace,(event=:bounded_damped_step,iteration=iteration+1,
+                            regularization=damping/16,residual_norm=strict_norm(),residual_l2=sqrt(2merit)))
+                        break
+                    end
+                catch err
+                    (is_physical_input_error(err) || err isa Union{SingularException,LinearAlgebra.LAPACKException}) || rethrow()
+                    push!(trace,(event=:bounded_damping_failed,reason=sprint(showerror,err)))
+                end
+                accepted && continue
             end
             valid_fallback===nothing || return preserved_fallback("no bounded residual descent")
             return _law_failure(index, y, time, :line_search_failed,

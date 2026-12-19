@@ -56,6 +56,8 @@ function oracle_inputs(case,qualified)
 end
 
 function oracle_row(case,qualified)
+    all(run->run.model.collisions.electron_drag==STIX_LOW_SPEED,(qualified.coarse,qualified.marker,qualified.fine)) ||
+        throw(ArgumentError("the beta1 Stix oracle cannot certify finite-speed drag"))
     coarse,marker,grid = map(oracle_observations,(qualified.coarse,qualified.marker,qualified.fine))
     band(x,y) = NamedTuple{keys(x)}(map((a,b) -> abs(a-b),values(x),values(y)))
     (;inputs=oracle_inputs(case,qualified),coarse,marker,grid,

@@ -8,10 +8,48 @@ function _semantic_row_uncertainty_bounded(row)
     error isa AbstractDict && get(error,"status","unknown") in bound_status
 end
 
+"""Keep the observed response, time coverage and stability decision distinct."""
+function stability_window_decision(request,observation)
+    request isa AbstractDict || return Dict{String,Any}("status"=>"not_applicable","decision"=>"not_requested")
+    decision=Dict{String,Any}("status"=>"computed","decision"=>"met",
+        "scope"=>"linearized perturbations of the declared model over the measured interval")
+    for name in ("equilibrium","window")
+        get(request,name,false)===true || continue
+        row=get(observation,name,Dict())
+        rate=get(row,"growth_rate_s",nothing)
+        resolved=get(row,"status","")=="computed" && rate isa Real && !(rate isa Bool) && isfinite(rate)
+        if name=="window"
+            observed=get(row,"duration_s",nothing)
+            requested=get(request,"duration_s",observed)
+            amp=get(row,"amplification",nothing)
+            resolved=resolved && all(v->v isa Real && !(v isa Bool) && isfinite(v) && v>0,(requested,observed,amp)) &&
+                isapprox(observed,requested;rtol=1e-12,atol=0) &&
+                isapprox(log(amp),rate*observed;rtol=1e-10,atol=64eps())
+            decision["requested_duration_s"]=something(requested,"unknown")
+            decision["observed_duration_s"]=something(observed,"unknown")
+            resolved && (decision["amplification"]=amp)
+            if resolved && haskey(row,"dominant_direction")
+                decision["dominant_direction"]=row["dominant_direction"]
+            end
+        end
+        if !resolved
+            decision["status"]="incomplete"
+            decision["decision"]="unknown"
+            decision[name]="unknown"
+            continue
+        end
+        decision[name*"_growth_rate_s"]=rate
+        decision[name]=rate>0 ? "growing" : rate<0 ? "decaying" : "neutral"
+        rate>0 && decision["decision"]!="unknown" && (decision["decision"]="not_met")
+    end
+    decision
+end
+
 """Separate representation, generation, computation, and full evaluation evidence."""
 function semantic_evaluation_capabilities(compilation::SemanticCompilation,balances_ok::Bool,
                                           constraints,stability_status,energy,material,cycle,objectives,feedback;
-                                          initial_rate_known::Bool=true,applicability=Dict{String,Any}())
+                                          initial_rate_known::Bool=true,applicability=Dict{String,Any}(),
+                                          stability_evidence=Dict{String,Any}())
     gaps=String[]
     initial_rate_known || push!(gaps,"initial evaluation rate provenance is unknown")
     balances_ok || push!(gaps,"declared inventory or relation balance is incomplete")
@@ -21,10 +59,9 @@ function semantic_evaluation_capabilities(compilation::SemanticCompilation,balan
     get(get(energy,"useful_boundary",Dict()),"status","")=="computed" || push!(gaps,"useful output and loss boundary uses are unknown")
     constraints["status"] in ("computed","not_met","borderline") || push!(gaps,"required engineering metrics or limit basis unknown")
     task=compilation.model.physical_task
-    stability_request=get(task,"stability_evaluation",nothing)
-    stability_required = stability_request isa AbstractDict &&
-        (get(stability_request,"equilibrium",false)===true || get(stability_request,"window",false)===true)
-    stability_ok = !stability_required || stability_status=="computed"
+    stability_required=stability_status!="not_applicable"
+    stability_ok=!stability_required || (stability_status=="computed" && get(stability_evidence,"status","")=="computed")
+    growing=get(stability_evidence,"decision","")=="not_met"
     stability_ok || push!(gaps,"requested full-state stability evidence is missing or incomplete")
     contract=get(compilation.model.physical_task,"system_energy_contract",nothing)
     gain_definitions=contract isa AbstractDict ? get(contract,"gains",nothing) : nothing
@@ -90,7 +127,7 @@ function semantic_evaluation_capabilities(compilation::SemanticCompilation,balan
         "cycle"=>(cycle_requirement==:not_requested || (cycle_requirement==:required && get(cycle,"status","")=="computed")),
         "assumptions_uncertainty"=>assumptions_ok)
     decision=system_declared_task_decision(evidence;constraint_status=String(get(constraints,"status","")),
-        objective_status=String(get(objectives,"status","")),physical_failure=(get(feedback,"classification","")=="physical_not_met"),extra_gaps=gaps)
+        objective_status=String(get(objectives,"status","")),physical_failure=(growing || get(feedback,"classification","")=="physical_not_met"),extra_gaps=gaps)
     uncertainty_ok || push!(decision["gaps"],"one or more model or constraint uncertainty bounds are unavailable")
     decision["checked_evidence"]["uncertainty_bounds"]=uncertainty_ok
     # An unresolved Q alone may leave an otherwise accounted candidate useful
@@ -110,6 +147,7 @@ function semantic_evaluation_capabilities(compilation::SemanticCompilation,balan
         Dict("status"=>(balances_ok ? "structural_edit_executed_and_computed" : "structural_edit_declared_without_execution_evidence"),"evidence_keys"=>edit_keys)
     Dict{String,Any}(
         "candidate_id"=>compilation.candidate.id,
+        "stability_status"=>stability_status,"perturbation_stability"=>stability_evidence,
         "representation"=>Dict("status"=>"compiled","scope"=>"this declared model and assembled graph"),
         "generation"=>generation,
         "computation"=>Dict("status"=>(balances_ok ? "trajectory_and_declared_balances_computed" : "incomplete")),

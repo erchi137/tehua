@@ -125,6 +125,120 @@ function benchmark_k_raster_warm_cells(geometry,warm,bounds;isolated=false,exclu
     (;tags,measured,widths)
 end
 
+# Gauss-Legendre on the physical transverse cell. Vertical CSG
+# intersections are integrated exactly along each quadrature ray.
+const BODY_CUT_RULE=let n=9
+    rule=eigen(SymTridiagonal(zeros(n),[k/sqrt(4k^2-1) for k in 1:n-1]))
+    nodes=(rule.values.+1)./2
+    nodes[(n+1)÷2]=0.5
+    (;nodes,weights=abs2.(rule.vectors[1,:]))
+end
+
+function benchmark_k_cut_body!(grid,geometry,warm,tags,bounds,widths,measured,assembly;separated_from=nothing)
+    x,y,z=bounds
+    base=(first(z)+first(geometry.solids[geometry.world].nodes).lo[3])/2
+    cast=benchmark_k_warm_column_cast(geometry,warm,base;isolated=true)
+    opposite=separated_from===nothing ? nothing :
+        benchmark_k_warm_column_cast(geometry,separated_from,base;isolated=true)
+    (;nodes,weights)=BODY_CUT_RULE
+    layer=only(t for t in assembly.layer_records if t.layer=="first_wall_m")
+    wall=first(geometry.solids[layer.outer].nodes)
+    thickness=layer.normal_offset_outer_m-layer.normal_offset_inner_m
+    # Composite Gauss panels only in the projected thin-wall span. Keep
+    # the centre node and match transverse rules on shared voxel faces.
+    rules=ntuple(2) do axis
+        map(eachindex(widths[axis])) do i
+            l=bounds[axis][i];r=bounds[axis][i+1]
+            if r<=wall.lo[axis] || l>=wall.hi[axis]
+                return BODY_CUT_RULE
+            end
+            count=ceil(Int,2maximum(weights)*(r-l)/thickness)
+            iseven(count) && (count+=1)
+            (;nodes=[(j+u)/count for j in 0:count-1 for u in nodes],weights=repeat(weights,count)./count)
+        end
+    end
+    ids=LinearIndices(tags)
+    batches=[Dict{Int,Matrix{Plant.CutColumn}}() for _ in axes(tags,1)]
+    Threads.@threads for i in axes(tags,1)
+        work=Neutronics.RayWorkspace()
+        for j in axes(tags,2)
+            dx,dy=widths[1][i],widths[2][j]
+            rays=[cast(x[i]+u*dx,y[j]+v*dy,work) for u in rules[1][i].nodes,v in rules[2][j].nodes]
+            if opposite!==nothing
+                # A shared Cartesian parent is admissible only when the two
+                # independently traced CSG intervals have a resolved vacuum gap.
+                for J in CartesianIndices(rays)
+                    isempty(rays[J]) && continue
+                    X=x[i]+rules[1][i].nodes[J[1]]*dx
+                    Y=y[j]+rules[2][j].nodes[J[2]]*dy
+                    for b in opposite(X,Y,work), a in rays[J]
+                        gap=max(a.start_m,b.start_m)-min(a.end_m,b.end_m)
+                        gap>32eps(max(1.,abs(a.end_m),abs(b.end_m))) ||
+                            throw(DomainError((X,Y,a,b),"inboard and outboard bodies lack a resolved vacuum"))
+                    end
+                end
+            end
+            mixed=falses(size(tags,3))
+            for ray in rays
+                for k in axes(tags,3)
+                    r=tags[i,j,k]
+                    tol=32eps(max(1.,abs(z[k]),abs(z[k+1])))
+                    if iszero(r)
+                        mixed[k] |= any(t->min(z[k+1],base+t.end_m)-max(z[k],base+t.start_m)>tol,ray)
+                    else
+                        mixed[k] |= !any(t->t.region==r && base+t.start_m<=z[k]+tol && base+t.end_m>=z[k+1]-tol,ray)
+                    end
+                end
+            end
+            for k in findall(mixed)
+                dz=z[k+1]-z[k];tol=32eps(max(1.,abs(z[k]),abs(z[k+1])))
+                batches[i][ids[i,j,k]]=map(rays) do ray
+                    col=Plant.CutColumn();cursor=0.
+                    for t in ray
+                        lo=max(0.,base+t.start_m-z[k]);hi=min(dz,base+t.end_m-z[k])
+                        hi-lo>tol || continue
+                        lo>=cursor-tol || throw(DomainError(t,"overlapping thermal ray materials"))
+                        lo>cursor+tol ? push!(col,(cursor,lo,0)) : (lo=cursor)
+                        hi>=dz-tol && (hi=dz)
+                        push!(col,(lo,hi,t.region));cursor=hi
+                    end
+                    cursor<dz && push!(col,(cursor,dz,0))
+                    col
+                end
+            end
+        end
+    end
+    cuts=merge(batches...)
+    Plant.cut_thermal_cells!(grid,tags,cuts,weights;rules)
+    # Re-evaluate the original offset-ray ledger against the actual FV owners.
+    mapped=zeros(size(measured))
+    for id in grid.cartesian_cells
+        haskey(cuts,id) && continue
+        mapped[1,tags[id]]+=prod(widths[a][CartesianIndices(tags)[id][a]] for a in 1:3)
+    end
+    for id in sort!(collect(keys(cuts)))
+        i,j,k=Tuple(CartesianIndices(tags)[id])
+        for u in (.25,.75),v0 in (.25,.75)
+            for t in cast(x[i]+u*widths[1][i],y[j]+v0*widths[2][j])
+                dz=min(z[k+1],base+t.end_m)-max(z[k],base+t.start_m)
+                dz>0 || continue
+                v=dz*widths[1][i]*widths[2][j]/4
+                r=t.region
+                c=get(grid.material_owner,(id,r),grid.cell_index[id])
+                mapped[1,r]+=v
+                if iszero(c)
+                    mapped[2,r]+=v
+                elseif !haskey(grid.material_owner,(id,r)) && tags[grid.cartesian_cells[c]]!=r
+                    mapped[3,r]+=v
+                end
+            end
+        end
+    end
+    all(isapprox.(mapped[1,:],measured[1,:];rtol=1e-10,atol=1e-13)) ||
+        throw(DomainError(mapped[1,:]-measured[1,:],"cut-volume audit missed CSG intervals"))
+    mapped
+end
+
 """Rasterize the accepted transport geometry onto a candidate thermal grid.
 
 Cartesian cell ownership is defined by centre membership. An offset ray rule
@@ -144,7 +258,7 @@ function benchmark_k_warm_mesh(assembly;maximum_cell_m,required_edges=((),(),())
 end
 
 function benchmark_k_mesh_regions(assembly,warm;maximum_cell_m,required_edges,
-    axial_refinement_planes=(),axial_refinement_reach_m=nothing,isolated=false,bounds_choice=nothing,excluded_cells=nothing)
+    axial_refinement_planes=(),axial_refinement_reach_m=nothing,isolated=false,bounds_choice=nothing,excluded_cells=nothing,cut_body=false,separated_from=nothing)
     geometry=assembly.geometry
     bounds=bounds_choice===nothing ? benchmark_k_warm_grid_edges(geometry,warm,maximum_cell_m,required_edges) : bounds_choice
     if axial_refinement_reach_m!==nothing && !isempty(axial_refinement_planes)
@@ -162,7 +276,17 @@ function benchmark_k_mesh_regions(assembly,warm;maximum_cell_m,required_edges,
     end
     (;tags,measured,widths)=benchmark_k_raster_warm_cells(geometry,warm,bounds;isolated,excluded_cells)
     grid=Plant.thermal_grid(bounds...;active=tags.>0)
+    original=measured
+    if cut_body
+        measured=benchmark_k_cut_body!(grid,geometry,warm,tags,bounds,widths,original,assembly;separated_from)
+    end
     cell_regions=tags[grid.cartesian_cells]
+    for ((id,r),c) in grid.material_owner
+        cell_regions[c]=r
+    end
+    for ((id,r),cells) in grid.components
+        cell_regions[cells].=r
+    end
     raster_counts=zeros(Int,length(geometry.regions))
     raster_volumes=zeros(length(geometry.regions))
     for (region,volume) in zip(cell_regions,grid.volumes_m3)
@@ -170,7 +294,17 @@ function benchmark_k_mesh_regions(assembly,warm;maximum_cell_m,required_edges,
         raster_volumes[region]+=volume
     end
     regions=map(warm) do i
-        (;name=geometry.regions[i].name,role=string(assembly.region_roles[i]),
+        reference=if cut_body && assembly.region_roles[i]==:first_wall
+            bore=first(geometry.solids[only(assembly.port_indices)].nodes)
+            plasma=first(geometry.solids[assembly.plasma_boundary].nodes)
+            wall=coaxial_port_wall_volume(assembly,plasma.hi[1],bore.hi[1])
+            (;analytic_volume_m3=wall.remaining_m3,bore_removed_m3=wall.removed_m3,
+                analytic_relative_defect=abs(raster_volumes[i]/wall.remaining_m3-1))
+        else
+            (;)
+        end
+        (;name=geometry.regions[i].name,role=string(assembly.region_roles[i]),reference...,
+            centre_unmapped_m3=original[2,i],centre_wrong_material_m3=original[3,i],
             thermal_cells=raster_counts[i],raster_volume_m3=raster_volumes[i],
             sampled_warm_volume_m3=measured[1,i],unmapped_warm_volume_m3=measured[2,i],
             different_material_volume_m3=measured[3,i])
@@ -261,9 +395,51 @@ function benchmark_k_open_partition_plan(assembly,card,mapping;maximum_cell_m)
     body_regions=setdiff(eachindex(geometry.regions),assembly.winding_regions,target_regions)
     body_passages=filter(p->p.region in body_regions,passages)
     compact=get(card,:compact_open_body,false)
-    body_edges=benchmark_k_outer_steel_edges(assembly,mapping.geometry,benchmark_k_local_duct_edges(body_passages))
+    # Cut cells carry the steel even when no sample box fits. Keep the
+    # vessel/support tangencies for structural coverage, without projecting
+    # artificial sample-box faces across the entire reactor.
+    body_edges=ntuple(a->unique(Float64[x for p in body_passages for x in (p.lower_m[a],p.upper_m[a])]),3)
+    for layer in assembly.layer_records
+        layer.layer in ("vessel_and_gap_m","support_m") || continue
+        for a in 1:2,id in (layer.inner,layer.outer)
+            box=first(geometry.solids[id].nodes)
+            append!(body_edges[a],(box.lo[a],box.hi[a]))
+        end
+    end
     for patches in values(card.wall_power_patches),patch in patches
         push!(body_edges[patch.axis],patch.plane_m)
+    end
+    # Resolve the liner on its own physical scale. A reactor-scale maximum
+    # cell length can skip the entire liner in an interior Cartesian column.
+    # Keep the axial end faces on exact geometric planes.
+    liner=only(r for r in assembly.layer_records if r.layer=="first_wall_m" && r.region in body_regions)
+    inner=first(geometry.solids[liner.inner].nodes)
+    outer=first(geometry.solids[liner.outer].nodes)
+    thickness=liner.normal_offset_outer_m-liner.normal_offset_inner_m
+    thickness>0 || throw(ArgumentError("positive first-wall thickness required"))
+    # Cut subcolumns carry the thin liner locally. Extending
+    # every thin-wall sample plane through the remote bulk would create
+    # redundant structural nodes and a dense direct-factor front.
+    # Each axial target has its own Cartesian mesh with exact armor,
+    # backing and duct bounding planes in benchmark_k_local_target_mesh.
+    for a in 1:2
+        # Pin all inner and outer tangencies, including the axial bore.
+        # Build each interval separately to avoid slivers near an interface.
+        aperture=first(geometry.solids[only(assembly.port_indices)].nodes)
+        planes=sort!(unique([outer.lo[a],inner.lo[a],aperture.lo[a],aperture.hi[a],inner.hi[a],outer.hi[a]]))
+        # The full set of duct and wall knots is subdivided only once by
+        # benchmark_k_warm_grid_edges, avoiding near-coincident grids.
+        append!(body_edges[a],planes)
+    end
+    for layer in assembly.layer_records
+        layer.region in body_regions || continue
+        for id in (layer.outer,layer.inner)
+            id>0 || continue
+            box=first(geometry.solids[id].nodes)
+            for z in (box.lo[3],box.hi[3])
+                any(t->isapprox(t,z;atol=32eps(max(1.,abs(z))),rtol=0.),body_edges[3]) || push!(body_edges[3],z)
+            end
+        end
     end
     bore_id=only(assembly.port_indices)
     bore=geometry.solids[bore_id]
@@ -291,14 +467,32 @@ function benchmark_k_open_partition_plan(assembly,card,mapping;maximum_cell_m)
             end
         end
         push!(target_envelopes,collar)
-        # Only the physical clearance collar is present on the reactor-scale grid.
-        if !compact
-            for a in 1:3,x in (collar.lo[a],collar.hi[a])
-                bounds[a][1]<x<bounds[a][2] && push!(body_edges[a],x)
-            end
-        end
+        # The collar is strictly inside the empty bore. Its faces belong
+        # only to the independent target mesh, not to the global body.
     end
     body_bounds=benchmark_k_warm_grid_edges(geometry,body_regions,maximum_cell_m,body_edges)
+    if compact
+        # A free-standing outer jacket cannot borrow inboard nodes through
+        # the gap. Resolve its radial build along each curved direction.
+        jacket=filter(r->r.region>0 && r.layer in ("vessel_and_gap_m","support_m"),assembly.layer_records)
+        build=maximum(r->r.normal_offset_outer_m,jacket)-minimum(r->r.normal_offset_inner_m,jacket)
+        pitch=build
+        barrel=mapping.geometry["length_m"]/2
+        pitch>0 || throw(ArgumentError("missing outer jacket thickness"))
+        body_bounds=ntuple(3) do a
+            # Apply both pitch limits to each physical interval once.
+            # Subdividing an already rounded grid can add spurious rim
+            # planes at higher fidelity and exceed the Cartesian budget.
+            b=sort!(unique([first(body_bounds[a]);body_edges[a];last(body_bounds[a])]))
+            out=[first(b)]
+            for (lo,hi) in zip(b,b[2:end])
+                cap=a==3 && max(abs(lo),abs(hi))<=barrel ? maximum_cell_m : min(maximum_cell_m,pitch)
+                n=ceil(Int,(hi-lo)/cap)
+                append!(out,range(lo,hi;length=n+1)[2:end])
+            end
+            out
+        end
+    end
     body_shape=length.(body_bounds).-1
     if compact
         prod(body_shape)<=300_000 || throw(DomainError(body_shape,"compact reactor body exceeds 300,000 Cartesian cells"))
@@ -358,22 +552,38 @@ end
 function benchmark_k_partition_open_warm(assembly,card,mapping;
         maximum_cell_m,target_endcap_cells,target_rib_cells,threaded=true)
     plan=benchmark_k_open_partition_plan(assembly,card,mapping;maximum_cell_m)
-    excluded_cells=plan.compact ? falses(plan.body_shape) : nothing
-    if plan.compact
-        for collar in plan.target_envelopes
-            view(excluded_cells,benchmark_k_grid_collar_span(plan.body_bounds,collar)...).=true
+    excluded_cells=falses(plan.body_shape)
+    for collar in plan.target_envelopes
+        # A Cartesian cell can intersect both the bore and the liner.
+        # Only exclude cells whose centres lie within the verified collar.
+        for I in CartesianIndices(benchmark_k_grid_collar_span(plan.body_bounds,collar))
+            excluded_cells[I] |= all(1:3) do a
+                e=plan.body_bounds[a]
+                collar.lo[a]<=(e[I[a]]+e[I[a]+1])/2<=collar.hi[a]
+            end
         end
     end
     body=[benchmark_k_mesh_regions(assembly,group;maximum_cell_m,required_edges=plan.body_edges,
-        bounds_choice=plan.body_bounds,isolated=true,excluded_cells) for group in plan.body_groups]
+        bounds_choice=plan.body_bounds,isolated=true,excluded_cells,cut_body=true,
+        separated_from=i==1 && length(plan.body_groups)==2 ? last(plan.body_groups) : nothing)
+        for (i,group) in enumerate(plan.body_groups)]
     if length(body)==2
-        first_grid,last_grid=getproperty.(body,:grid)
-        any(i->last_grid.cell_index[i]>0,first_grid.cartesian_cells) &&
-            throw(ArgumentError("inboard and outboard body cells overlap across the declared vacuum"))
+        # The parts have independent FV unknowns and no cross-part faces.
+        isdisjoint(plan.body_groups...) || throw(ArgumentError("shared body region"))
+        occupied=zeros(plan.body_shape)
+        for part in body, (j,id) in enumerate(part.grid.cartesian_cells)
+            occupied[id]+=part.grid.volumes_m3[j]
+        end
+        widths=diff.(plan.body_bounds)
+        for I in CartesianIndices(occupied)
+            full=prod(a->widths[a][I[a]],1:3)
+            occupied[I]<=full*(1+1e-12) ||
+                throw(DomainError((I,occupied[I],full),"body cut volumes exceed parent voxel"))
+        end
     end
     for part in body,collar in plan.target_envelopes
         span=benchmark_k_grid_collar_span(plan.body_bounds,collar)
-        any(!iszero,view(part.grid.cell_index,span...)) &&
+        any(I->excluded_cells[I] && !iszero(part.grid.cell_index[I]),CartesianIndices(span)) &&
             throw(DomainError(collar,"reactor-scale thermal cells intrude into an isolated target collar"))
     end
     targets=benchmark_k_local_target_meshes(assembly,plan.target_groups;

@@ -28,6 +28,20 @@ struct ElasticMaterial
     end
 end
 
+"""Necessary von Mises stress (Pa) from two orthogonal in-plane normal strains.
+For the same isotropic elastic point with isotropic thermal expansion,
+sigma_x - sigma_y = 2G (exx - eyy). Minimizing over all missing normal
+and shear stresses gives sqrt(3)/2 times its magnitude. Absolute strain
+error bounds may reduce this lower bound, never certify a pass. For an
+incremental strain measurement this bounds the stress *increment* only.
+"""
+function normal_strain_stress_floor(material::ElasticMaterial,exx,eyy;absolute_errors=(0.,0.))
+    length(absolute_errors)==2 && all(x->x isa Real && isfinite(x) && x>=0,absolute_errors) &&
+        all(x->x isa Real && isfinite(x),(exx,eyy)) || throw(ArgumentError("invalid in-plane strain or error"))
+    contrast=max(0.,abs(exx-eyy)-sum(absolute_errors))
+    sqrt(3.)/2 * (material.young_Pa/(1+material.poisson)) * contrast
+end
+
 function elasticity_matrix(material::ElasticMaterial;young_direction=0.0,poisson_direction=0.0)
     E,ν=material.young_Pa,material.poisson
     μ=E/(2(1+ν));λ=E*ν/((1+ν)*(1-2ν))
@@ -596,17 +610,70 @@ function invert_elastic_block(block,n)
 end
 
 function elastic_precondition!(z,pcg::ElasticPCG,residual)
-    @inbounds for (i,block) in pairs(pcg.inverse_blocks)
-        first=pcg.block_starts[i];n=pcg.block_starts[i+1]-first
-        a=residual[first];b=n>=2 ? residual[first+1] : 0.;c=n==3 ? residual[first+2] : 0.
-        for j in 1:n
-            z[first+j-1]=block[j]*a+block[j+3]*b+block[j+6]*c
+    # Symmetric block Gauss-Seidel: (D+U)^-1 D (D+L)^-1.
+    # In the backward sweep retain y and subtract D^-1 U z.
+    K=pcg.stiffness
+    rows=rowvals(K);values=nonzeros(K)
+    blocks=pcg.inverse_blocks
+    @inbounds for forward in (true,false)
+        for i in (forward ? (1:length(blocks)) : (length(blocks):-1:1))
+            block=blocks[i];start=pcg.block_starts[i];stop=pcg.block_starts[i+1]-1
+            a=b=c=0.
+            for j in start:stop
+                v=forward ? residual[j] : 0.
+                # CSC row indices are sorted. Visit each strict triangular
+                # entry once across both sweeps, without scanning the other half.
+                range=nzrange(K,j)
+                if forward
+                    for ptr in range
+                        row=rows[ptr]
+                        row>=start && break
+                        v-=values[ptr]*z[row]
+                    end
+                else
+                    for ptr in last(range):-1:first(range)
+                        row=rows[ptr]
+                        row<=stop && break
+                        v-=values[ptr]*z[row]
+                    end
+                end
+                if j==start
+                    a=v
+                elseif j==start+1
+                    b=v
+                else
+                    c=v
+                end
+            end
+            for j in 1:(stop-start+1)
+                l=start+j-1
+                z[l]=(forward ? 0. : z[l])+block[j]*a+block[j+3]*b+block[j+6]*c
+            end
         end
     end
     z
 end
 
-function solve_elastic_pcg(pcg::ElasticPCG,rhs::AbstractVector,rtol)
+# A symmetric assembled stiffness has identical sorted column and row
+# entries. Give each destination to one task, visiting source DOFs in the
+# serial CSC order. This avoids both atomic additions and private copies of
+# the full displacement vector. Keep the serial kernel for small systems.
+function elastic_column_product!(out,A::SparseMatrixCSC{Float64,Int},x)
+    length(out)==size(A,2) && length(x)==size(A,1) || throw(DimensionMismatch("elastic column product"))
+    values=nonzeros(A)
+    rows=rowvals(A)
+    Threads.@threads for j in axes(A,2)
+        total=0.0
+        @inbounds for k in nzrange(A,j)
+            total+=values[k]*x[rows[k]]
+        end
+        @inbounds out[j]=total
+    end
+    out
+end
+
+function solve_elastic_pcg(pcg::ElasticPCG,rhs::AbstractVector,rtol;checkpoint=stage->nothing,
+        threaded=Threads.nthreads()>1 && nnz(pcg.stiffness)>=1_048_576)
     x=zeros(length(rhs))
     r=copy(rhs);z=similar(x);direction=similar(x);a_direction=similar(x)
     scale=max(norm(rhs),1e-30)
@@ -614,13 +681,23 @@ function solve_elastic_pcg(pcg::ElasticPCG,rhs::AbstractVector,rtol)
     elastic_precondition!(z,pcg,r)
     copyto!(direction,z)
     rz=dot(r,z)
-    for _ in 1:pcg.max_iterations
-        mul!(a_direction,pcg.stiffness,direction)
+    parallel=threaded && issymmetric(pcg.stiffness)
+    for i in 1:pcg.max_iterations
+        isone(mod1(i,16)) && checkpoint("wall_pcg")
+        if parallel
+            elastic_column_product!(a_direction,pcg.stiffness,direction)
+        else
+            mul!(a_direction,pcg.stiffness,direction)
+        end
         curvature=dot(direction,a_direction)
         isfinite(curvature) && curvature>0 || throw(PosDefException(0))
         step=rz/curvature
         @. x+=step*direction
         @. r-=step*a_direction
+        if iszero(i%100)
+            println("elastic PCG dofs=",length(rhs)," iteration=",i," relative=",norm(r)/scale)
+            flush(stdout)
+        end
         norm(r)<=rtol*scale && break
         elastic_precondition!(z,pcg,r)
         next_rz=dot(r,z)
@@ -646,13 +723,28 @@ function Base.:\(factor::EquilibratedElasticFactor,rhs::AbstractVector)
     factor.scale.*(factor.factor\(factor.scale.*rhs))
 end
 
-function elastic_cholesky(stiffness;budget_bytes=nothing,equilibrate=false)
-    budget_bytes===nothing && !equilibrate && return cholesky(Symmetric(stiffness))
-    cholmod=SparseArrays.CHOLMOD
-    matrix=cholmod.Sparse(Symmetric(stiffness))
-    factor=cholmod.symbolic(matrix)
-    if budget_bytes!==nothing
-        estimated_bytes=GC.@preserve factor begin
+# A dedicated, sequential worker can lend its idle Julia threads to
+# CHOLMOD's dense kernels. BLAS settings are process-wide, so never change
+# them for library callers or tasks in a partitioned/parallel solve.
+function with_elastic_blas(f)
+    scope=get(task_local_storage(),:fusionconcept_isolated_factor,nothing)
+    scope===nothing && return f()
+    scope.owner===current_task() || return f()
+    n=min(scope.threads,Threads.nthreads())
+    n>1 || return f()
+    prior=BLAS.get_num_threads()
+    prior==1 || return f()
+    try
+        BLAS.set_num_threads(n)
+        f()
+    finally
+        BLAS.set_num_threads(prior)
+    end
+end
+
+function elastic_symbolic_storage(factor)
+        cholmod=SparseArrays.CHOLMOD
+        GC.@preserve factor begin
             symbolic=unsafe_load(cholmod.typedpointer(factor))
             n=Int(symbolic.n)
             if iszero(symbolic.is_super)
@@ -664,23 +756,102 @@ function elastic_cholesky(stiffness;budget_bytes=nothing,equilibrate=false)
                 2.0*(sizeof(Float64)*numeric+sizeof(Int)*index)
             end
         end
+end
+
+# Nested dissection on Cartesian brick meshes. Order free *nodes* so
+# partial clamps do not split the remaining displacement components.
+# Lexicographic leaves and a fixed axis tie-break give a reproducible
+# permutation. For distorted grids this is only an ordering proposal.
+function elastic_separator_order(xyz,free)
+    nodes=unique(cld.(free,3))
+    starts=searchsortedfirst.(Ref(free),3 .* nodes .- 2)
+    push!(starts,length(free)+1)
+    ranks=map(1:3) do d
+        x=xyz[d,nodes]
+        grid=sort!(unique(x))
+        searchsortedfirst.(Ref(grid),x)
+    end
+    order=sizehint!(Int[],length(free))
+    function visit(indices)
+        isempty(indices) && return
+        limits=map(r->extrema(view(r,indices)),ranks)
+        spans=map(t->last(t)-first(t),limits)
+        axis=argmax(spans)
+        if length(indices)<=32 || spans[axis]<2
+            for i in indices
+                append!(order,starts[i]:starts[i+1]-1)
+            end
+            return
+        end
+        plane=sum(limits[axis])÷2
+        parts=(Int[],Int[],Int[])
+        for i in indices
+            x=ranks[axis][i]
+            push!(parts[x<plane ? 1 : x>plane ? 2 : 3],i)
+        end
+        for part in parts
+            visit(part)
+        end
+    end
+    visit(eachindex(nodes))
+    order
+end
+
+function elastic_symbolic_work(factor)
+    GC.@preserve factor begin
+        info=unsafe_load(SparseArrays.CHOLMOD.typedpointer(factor))
+        counts=unsafe_wrap(Vector{Int},info.ColCount,Int(info.n);own=false)
+        sum(x->Float64(x)^2,counts)
+    end
+end
+
+function elastic_cholesky(stiffness;budget_bytes=nothing,equilibrate=false,geometry=nothing)
+    budget_bytes===nothing && !equilibrate && return cholesky(Symmetric(stiffness))
+    cholmod=SparseArrays.CHOLMOD
+    matrix=cholmod.Sparse(Symmetric(stiffness))
+    factor=cholmod.symbolic(matrix)
+    if budget_bytes!==nothing
+        if geometry!==nothing && size(stiffness,1)>100_000
+            order=elastic_separator_order(geometry.coordinates,geometry.free)
+            alternative=cholmod.symbolic(matrix;perm=order,postorder=true)
+            # Compare the actual elimination trees before allocating either
+            # numeric factor. Work scales with squared column counts.
+            if elastic_symbolic_storage(alternative)<=elastic_symbolic_storage(factor) &&
+                    elastic_symbolic_work(alternative)<elastic_symbolic_work(factor)
+                factor=alternative
+            end
+        end
+        estimated_bytes=elastic_symbolic_storage(factor)
         # Check symbolic fill and workspace before allocating the numeric factor.
         scale_bytes=equilibrate ? 3sizeof(Float64)*size(stiffness,1) : 0
-        estimated_bytes+scale_bytes<=budget_bytes || return nothing
+        # The configured cap applies per factor. Reserve memory for the
+        # assembled operator, the active simulation and other worker processes.
+        if Sys.free_memory()÷3 < estimated_bytes+scale_bytes <= budget_bytes
+            GC.gc(true)
+        end
+        available=min(budget_bytes,Sys.free_memory()÷3)
+        if size(stiffness,1)>100_000
+            println("wall factor dofs=",size(stiffness,1)," estimated_bytes=",estimated_bytes+scale_bytes," available=",available)
+            flush(stdout)
+        end
+        estimated_bytes+scale_bytes<=available || return nothing
     end
-    equilibrate || return cholesky!(factor,matrix)
+    numeric()=cholesky!(factor,matrix)
+    solve()=budget_bytes===nothing ? numeric() : with_elastic_blas(numeric)
+    equilibrate || return solve()
     scale=collect(diag(stiffness))
     all(x->isfinite(x)&&x>0,scale) || throw(PosDefException(0))
     @. scale=inv(sqrt(scale))
     # CHOLMOD owns this matrix copy. Force balance is evaluated on the original stiffness.
     cholmod.scale!(cholmod.Dense(scale),cholmod.CHOLMOD_SYM,matrix)
-    EquilibratedElasticFactor(cholesky!(factor,matrix),scale)
+    EquilibratedElasticFactor(solve(),scale)
 end
 
 """Symmetric constrained solve with an independent free-equilibrium residual."""
 function solve_elasticity(system,dirichlet::AbstractDict;external_force=zeros(length(system.force)),
     solver::Symbol=:auto,cg_rtol::Real=1e-9,max_cg_iters::Int=2000,direct_dof_limit::Int=25_000,
-    direct_factor_budget_bytes::Int=0,equilibrate_direct::Bool=false,cached_factor=nothing)
+    direct_factor_budget_bytes::Int=0,equilibrate_direct::Bool=false,cached_factor=nothing,checkpoint=stage->nothing,
+    coordinates=nothing)
     solver in (:auto,:direct,:pcg) && 0<cg_rtol<=1e-8 && max_cg_iters>0 &&
         direct_dof_limit>=0 && direct_factor_budget_bytes>=0 ||
         throw(ArgumentError("invalid elasticity solver configuration"))
@@ -708,7 +879,7 @@ function solve_elasticity(system,dirichlet::AbstractDict;external_force=zeros(le
     else
         try
             direct=elastic_cholesky(Kfree;budget_bytes=large_auto ? direct_factor_budget_bytes : nothing,
-                equilibrate=equilibrate_direct)
+                equilibrate=equilibrate_direct,geometry=coordinates===nothing ? nothing : (;coordinates,free))
             direct===nothing ? ElasticPCG(Kfree,free,Float64(cg_rtol),max_cg_iters) : direct
         catch err
             solver==:auto && (err isa OutOfMemoryError ||
@@ -719,14 +890,19 @@ function solve_elasticity(system,dirichlet::AbstractDict;external_force=zeros(le
     refinements=0
     if !isempty(free)
         rhs=f[free]-compensated_product(Kfixed,u[fixed])
-        uf=factor\rhs
-        r=rhs-compensated_product(Kfree,uf)
         iterative=factor isa ElasticPCG
+        checkpoint(iterative ? "wall_pcg" : "wall_direct")
+        if length(rhs)>direct_dof_limit
+            println("wall solver=",iterative ? "block-SSOR PCG" : "CHOLMOD"," dofs=",length(rhs))
+            flush(stdout)
+        end
+        uf=iterative ? solve_elastic_pcg(factor,rhs,cg_rtol;checkpoint) : factor\rhs
+        r=rhs-compensated_product(Kfree,uf)
         for _ in 1:(iterative ? 2 : 5)
             correction=if iterative
-                target=0.01cg_rtol*norm(rhs)
+                target=min(0.01cg_rtol,2.5e-13)*norm(rhs)
                 norm(r)<=2target && break
-                solve_elastic_pcg(factor,r,target/norm(r))
+                solve_elastic_pcg(factor,r,target/norm(r);checkpoint)
             else
                 factor\r
             end
@@ -734,6 +910,10 @@ function solve_elasticity(system,dirichlet::AbstractDict;external_force=zeros(le
             next_residual=rhs-compensated_product(Kfree,trial)
             norm(next_residual)<norm(r) || break
             uf=trial;r=next_residual;refinements+=1
+        end
+        if iterative
+            defect=norm(r)/max(norm(rhs),1e-30)
+            defect<=min(1e-12,10cg_rtol) || error("elasticity PCG did not converge: relative residual $defect")
         end
         u[free]=uf
     end

@@ -100,7 +100,8 @@ function solve_trajectory(candidate::Candidate; y0=initial_state(candidate),
                           first_step_guess=nothing, parent_state_guess=nothing, step_state_guess=nothing,
                           on_step_linearization::Union{Nothing,Function}=nothing,
                           on_search_progress::Union{Nothing,Function}=nothing,
-                          step_method::Symbol=:backward_euler,capture_step_traces::Bool=true)
+                          step_method::Symbol=:backward_euler,capture_step_traces::Bool=true,
+                          compensate_inventories::Bool=false)
     linear_solver in (:dense_reference,:sparse_lu) || throw(ArgumentError("unsupported linear solver: $linear_solver"))
     isfinite(dt) && dt > 0 || throw(ArgumentError("trajectory dt must be finite and positive"))
     isfinite(step_growth) && 1<=step_growth<=2 || throw(ArgumentError("step growth must lie in [1, 2]"))
@@ -177,7 +178,7 @@ function solve_trajectory(candidate::Candidate; y0=initial_state(candidate),
             middle=previous.time+(result.time-previous.time)/2
             function estimate_step(from,to,guess)
                 on_search_progress===nothing || on_search_progress((event=:time_error_estimator_step_started,step,target_time=to))
-                solve_implicit_step(candidate,from.y,to-from.time;time=to,tolerance,acceptance_tolerance,max_iterations,
+                solve_implicit_step(candidate,from.y,to-from.time;time=to,tolerance,acceptance_tolerance,max_iterations,compensate_inventories,
                     plan=execution,linear_solver,initial_guess=guess,step_method,previous_evaluation=from,column_rows,
                     capture_step_traces=false)
             end
@@ -225,7 +226,7 @@ function solve_trajectory(candidate::Candidate; y0=initial_state(candidate),
             guess=parent_state_guess(step,y)
             lo,hi,_=_law_bounds(index)
             if length(guess)==length(y) && _law_in_domain(index,guess,lo,hi)
-                trial=solve_implicit_step(candidate,y,dt;time=target_time,tolerance,max_iterations,
+                trial=solve_implicit_step(candidate,y,dt;time=target_time,tolerance,max_iterations,compensate_inventories,
                     acceptance_tolerance,plan=execution,linear_solver,scale_records,
                     search_refinement=refine,require_balance_acceptance=check_accepted_step!==nothing,
                     initial_guess=guess,on_linearization=linearization,step_method,previous_evaluation,linearization_cache,column_rows,rate_columns,
@@ -310,7 +311,7 @@ function solve_trajectory(candidate::Candidate; y0=initial_state(candidate),
                 end
                 on_search_progress===nothing || on_search_progress((event=:homotopy_started,step=step,
                     target_time=target_time,fraction=next_fraction,attempt=attempt))
-                stage=solve_implicit_step(candidate,y,dt*next_fraction;time=target_time,tolerance,
+                stage=solve_implicit_step(candidate,y,dt*next_fraction;time=target_time,tolerance,compensate_inventories,
                     acceptance_tolerance, max_iterations,plan=execution,linear_solver,
                     initial_guess=guess,search_scale_hints=hints,require_search_convergence=true,
                     enforce_aggregates=true,mathematical_trial=true,fixed_state_indices=zero_search_indices)
@@ -332,7 +333,7 @@ function solve_trajectory(candidate::Candidate; y0=initial_state(candidate),
             end
         end
         on_search_progress===nothing || on_search_progress((event=:physical_step_search_started,step=step,target_time=target_time))
-        result = solve_implicit_step(candidate, y, dt; time=target_time, tolerance, max_iterations,
+        result = solve_implicit_step(candidate, y, dt; time=target_time, tolerance, max_iterations,compensate_inventories,
                                      acceptance_tolerance,plan=execution,linear_solver,scale_records,
                                      search_refinement=refine,require_balance_acceptance=check_accepted_step!==nothing,
                                      initial_guess=warm,search_scale_hints=hints,
@@ -345,7 +346,7 @@ function solve_trajectory(candidate::Candidate; y0=initial_state(candidate),
             push!(continuation_trace,(event=:zero_subspace_released,indices=copy(zero_search_indices),
                 reason="full original equation or account did not pass",failure=something(result.failure,""),
                 residual_norm=result.residual_norm,state=copy(result.y),residual=copy(result.residual),accepted_physical_step=false))
-            result=solve_implicit_step(candidate,y,dt;time=target_time,tolerance,max_iterations,
+            result=solve_implicit_step(candidate,y,dt;time=target_time,tolerance,max_iterations,compensate_inventories,
                 acceptance_tolerance,plan=execution,linear_solver,scale_records,
                 search_refinement=refine,require_balance_acceptance=check_accepted_step!==nothing,
                 initial_guess=warm,search_scale_hints=hints,on_linearization=linearization,

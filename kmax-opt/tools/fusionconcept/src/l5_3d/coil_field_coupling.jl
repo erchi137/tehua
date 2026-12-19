@@ -21,8 +21,8 @@ end
 end
 
 # Faraday applies the negative curl, so store the negative potential integral.
-function potential_edges!(out, potential_at, g, direction)
-    @inbounds for index in CartesianIndices(out)
+function potential_edges!(out, potential_at, g, direction;threaded=false)
+    function integrate!(index)
         i, j, k = Tuple(index)
         integral = 0.0
         for q in eachindex(EDGE_GAUSS)
@@ -30,24 +30,32 @@ function potential_edges!(out, potential_at, g, direction)
             A = potential_at(point)
             integral -= EDGE_WEIGHTS[q]*biot_dot(A,tangent)
         end
-        out[index] = integral
+        @inbounds out[index] = integral
+    end
+    indices=CartesianIndices(out)
+    if threaded && Threads.nthreads()>1
+        Threads.@threads for index in indices
+            integrate!(index)
+        end
+    else
+        foreach(integrate!,indices)
     end
     nothing
 end
 
-function project_potential!(out, potential, potential_at, g)
-    potential_edges!(potential.r,potential_at,g,Val(1))
-    potential_edges!(potential.z,potential_at,g,Val(2))
-    potential_edges!(potential.φ,potential_at,g,Val(3))
+function project_potential!(out, potential, potential_at, g;threaded=false)
+    potential_edges!(potential.r,potential_at,g,Val(1);threaded)
+    potential_edges!(potential.z,potential_at,g,Val(2);threaded)
+    potential_edges!(potential.φ,potential_at,g,Val(3);threaded)
     faraday!(out,potential,g)
 end
 
-function project_background!(out, potential, field::L5Alpha.PreparedField, g)
-    project_potential!(out,potential,point -> L5Alpha.field_values(field,point).A,g)
+function project_background!(out, potential, field::L5Alpha.PreparedField, g;threaded=false)
+    project_potential!(out,potential,point -> L5Alpha.field_values(field,point).A,g;threaded)
 end
 
-function project_background(field::L5Alpha.PreparedField, g)
-    project_background!(FaceFluxes(g),EdgeVoltages(g),field,g)
+function project_background(field::L5Alpha.PreparedField, g;threaded=false)
+    project_background!(FaceFluxes(g),EdgeVoltages(g),field,g;threaded)
 end
 
 struct PeriodicCoilField3D

@@ -25,11 +25,13 @@ for (input, _, _) in PRECOMPILE_SEMANTIC_INPUTS
     include_dependency(input)
 end
 
-@setup_workload begin
-    @compile_workload begin
-        with_registry_context(RegistryContext()) do
-            for (input, dt, tolerance) in PRECOMPILE_SEMANTIC_INPUTS
-                precompile_semantic_trajectory(input, dt, tolerance)
+@static if Base.JLOptions().use_compiled_modules != 0
+    @setup_workload begin
+        @compile_workload begin
+            with_registry_context(RegistryContext()) do
+                for (input, dt, tolerance) in PRECOMPILE_SEMANTIC_INPUTS
+                    precompile_semantic_trajectory(input, dt, tolerance)
+                end
             end
         end
     end

@@ -193,14 +193,14 @@ function _law_newton_direction(evaluate_z, z, residual;
                                lower_bounds=nothing,upper_bounds=nothing,
                                fixed_columns::AbstractVector{<:Integer}=Int[],
                                coupled_directions=nothing, linearization=nothing,column_rows=nothing,
-                               column_evaluators=nothing,linear_solver::Symbol=:dense_reference)
+                               column_evaluators=nothing,linear_solver::Symbol=:dense_reference,coordinate_floor=1.0)
     basis=coupled_directions===nothing ? [(indices=[j],weights=[1.0]) for j in eachindex(z)] : coupled_directions
     fixed=sort!(unique(Int.(fixed_columns)))
     all(i->1<=i<=length(z),fixed) || throw(ArgumentError("fixed Newton column is out of range"))
     free=[j for (j,d) in enumerate(basis) if isempty(intersect(d.indices,fixed))]
     isempty(free) && throw(ArgumentError("all Newton variables are constrained at active bounds"))
     Jfree=if linearization===nothing
-        _law_scaled_jacobian(evaluate_z,z,residual;lower_bounds,upper_bounds,directions=basis[free],column_rows,column_evaluators)
+        _law_scaled_jacobian(evaluate_z,z,residual;lower_bounds,upper_bounds,directions=basis[free],column_rows,column_evaluators,coordinate_floor)
     else
         columns=indexin(free,linearization.free)
         all(!isnothing,columns) || throw(ArgumentError("active Newton bounds may only remove columns"))

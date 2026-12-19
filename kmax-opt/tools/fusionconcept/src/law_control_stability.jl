@@ -1,3 +1,74 @@
+# Columns are reachable perturbations expressed in common sqrt(J)
+# coordinates. Whiten the input, never the output. This is a restricted
+# gain and does not replace the full DAE stability decision.
+function law_projected_gain(initial,terminal)
+    size(initial)==size(terminal) && all(isfinite,initial) && all(isfinite,terminal) ||
+        throw(ArgumentError("nonconforming response coordinates"))
+    base=svd(initial;full=false)
+    minimum(base.S)>maximum(base.S)*max(size(initial)...)*eps() ||
+        throw(ArgumentError("dependent physical perturbations"))
+    lift=base.V*Diagonal(inv.(base.S))
+    response=svd(terminal*lift;full=false)
+    direction=lift*response.V[:,1]
+    (;direction,gain=first(response.S),initial=initial*direction,final=terminal*direction)
+end
+
+# Only the range of the incoming product can seed the next step.
+function _law_reachable_gain(stepmap,P)
+    f=svd(P;full=false)
+    r=count(>(min(size(P)...)*eps(Float64)*first(f.S)),f.S)
+    (r==0 ? 0.0 : opnorm(stepmap*view(f.U,:,1:r),2)),r
+end
+
+# Map independent differential coordinates back to physical units before
+# comparing with box limits. Neither endpoint proves path feasibility.
+function _law_window_direction(index,states,times,scales,positions,lift,basis,P,f,one_sided)
+    sigma=first(f.S)
+    v=copy(f.Vt[1,:])
+    start=lift*(basis*v)
+    finish=lift*(P*v)
+    refs=scales[positions]
+    pivot=argmax(abs.(start./refs))
+    if start[pivot]<0
+        v .*= -1
+        start .*= -1
+        finish .*= -1
+    end
+    residual=norm(P'*(P*v)-sigma^2*v)
+    n0,n1=norm(start./refs),norm(finish./refs)
+    tol=256eps(Float64)*maximum(size(P))
+    abs(n0-1)<=tol && abs(n1-sigma)<=tol*max(1,sigma) &&
+        residual<=tol*max(1,sigma^2) || throw(ArgumentError("inconsistent dominant tangent reconstruction"))
+    lower,upper,_=_law_bounds(index)
+    function endpoint(state,delta)
+        rows=Dict{String,Any}[]
+        for block in index.blocks
+            block.rate_range===nothing && continue
+            for (j,(i,r)) in enumerate(zip(block.value_range,block.rate_range))
+                y=Float64(state[i])
+                limit(d)=d>0 ? (upper[i]-y)/d : d<0 ? (lower[i]-y)/d : Inf
+                row=Dict{String,Any}("operator"=>block.operator_id,"component"=>j,"state_index"=>i,
+                    "rate_index"=>r,"unit"=>block.unit,"base_value"=>y,"reference_scale"=>scales[i],
+                    "normalized_direction"=>delta[r]/scales[i],"physical_displacement"=>delta[r])
+                for (name,d) in (("positive",delta[r]),("negative",-delta[r]))
+                    cap=limit(d)
+                    isfinite(cap) && (row[name*"_amplitude_limit"]=cap)
+                end
+                push!(rows,row)
+            end
+        end
+        rows
+    end
+    gap=length(f.S)>1 ? sigma-f.S[2] : sigma
+    Dict{String,Any}("initial"=>endpoint(first(states),start),"final"=>endpoint(last(states),finish),
+        "time_start_s"=>first(times),"time_end_s"=>last(times),"step_durations_s"=>diff(Float64.(times)),
+        "initial_norm"=>n0,"final_norm"=>n1,"amplification"=>sigma,"normal_equation_residual"=>residual,
+        "gap_to_next_or_zero"=>gap,"numerically_isolated"=>gap>tol*sigma,
+        "one_sided_state_jacobian_columns"=>one_sided,
+        "orientation"=>"first largest absolute normalized initial component positive",
+        "scope"=>"differential reference-scale L2, unit input, unrenormalized output; endpoint box limits only, missing limit unbounded; no axial harmonic mapping or path feasibility established")
+end
+
 function _law_cs_project_cone(v::Vector{Float64},H::Matrix{Float64};max_cycles::Int=250,tolerance::Float64=1e-12)
     size(H,2)==length(v) || throw(DimensionMismatch("cone dimension differs"))
     isempty(H) && return (value=copy(v),feasible=true,cycles=0,violation=0.0,dual_upper=norm(v))
@@ -275,6 +346,7 @@ function law_dae_periodic_window_growth(residual,index::StateIndex,states,times,
         maximum(abs.(rates.-first(rates)))<=1e-10*max(maximum(abs.(rates)),1e-12) ||
             throw(ArgumentError("initial periodic coordinate rates differ"))
     end
+    incoming_ranks=Int[]
     step_gains=Float64[];residual_norms=Float64[];one_sided=0
     y0=Float64.(first(states));r0=Float64.(initial_rates);t0=Float64(first(times))
     rows=_law_cs_rowscales(residual_scales,n)
@@ -383,14 +455,19 @@ function law_dae_periodic_window_growth(residual,index::StateIndex,states,times,
         if collect_mode_evidence || compute_feasible_witness
             push!(full_tangents,tangent);push!(rate_jacobians,b)
         end
-        reachable=Matrix(qr(P).Q)[:,1:size(P,2)]
-        push!(step_gains,opnorm(stepmap*reachable,2))
+        gain,r=_law_reachable_gain(stepmap,P)
+        push!(incoming_ranks,r)
+        push!(step_gains,gain)
         P=stepmap*P
     end
-    amplification=opnorm(P,2);duration=Float64(last(times)-first(times))
+    decomposition=collect_mode_evidence ? svd(P;full=false) : nothing
+    amplification=collect_mode_evidence ? first(decomposition.S) : opnorm(P,2)
+    duration=Float64(last(times)-first(times))
     mode_evidence=nothing
     if collect_mode_evidence
-        decomposition=svd(P);mode=basis*decomposition.V[:,1]
+        mode=basis*decomposition.Vt[1,:]
+        normalized=(S*mode)./scales[positions]
+        normalized[argmax(abs.(normalized))]<0 && (mode .*= -1)
         modes=Vector{Vector{Float64}}();push!(modes,T[:,dcols]*mode)
         for tangent in full_tangents
             full=T*(tangent*mode);push!(modes,full);mode=(tangent*mode)[dcols]
@@ -416,7 +493,11 @@ function law_dae_periodic_window_growth(residual,index::StateIndex,states,times,
                 "normalized_magnitude"=>norm(normalized[block.value_range])) for block in index.blocks];
                 by=x->-x["normalized_magnitude"])
         end
-        mode_evidence=Dict{String,Any}("initial_state_participation"=>participation(first(modes)),
+        direction=_law_window_direction(index,states,times,scales,positions,S,basis,P,decomposition,one_sided)
+        direction["reachable_step_maxima"]=step_gains
+        direction["incoming_rank_by_step"]=incoming_ranks
+        direction["direction_norm_by_sample"]=[norm(q[positions]./scales[positions]) for q in modes]
+        mode_evidence=Dict{String,Any}("dominant_direction"=>direction,"initial_state_participation"=>participation(first(modes)),
             "final_state_participation"=>participation(last(modes)),"positive_direction_bound_violations"=>bound_violations(1.0),
             "negative_direction_bound_violations"=>bound_violations(-1.0),
             "scope"=>"dominant linearized singular direction on the actual trajectory; initial algebraic perturbation not reconstructed; participation is not causal attribution")
@@ -481,6 +562,15 @@ end
 function _law_cs_jacobian(f, x, scales; relative_step=2e-6, return_metadata=false,branch_signature=nothing,
                           exact_columns=Dict{Int,Vector{Float64}}())
     f0 = Float64.(f(x))
+    # Own the two probes and copy the callback result before the next
+    # call: residuals may legitimately share a mutable output buffer.
+    xp=Float64.(x); xm=copy(xp)
+    plus=similar(f0); minus=similar(f0)
+    function sample!(out,point)
+        v=f(point)
+        axes(v)==axes(out) || throw(DimensionMismatch("Jacobian residual shape changed"))
+        copyto!(out,v)
+    end
     base_branch=branch_signature===nothing ? nothing : branch_signature()
     J = Matrix{Float64}(undef, length(f0), length(x))
     one_sided_columns = 0;branch_refinements=0
@@ -493,16 +583,16 @@ function _law_cs_jacobian(f, x, scales; relative_step=2e-6, return_metadata=fals
         h = relative_step * max(abs(Float64(x[j])), Float64(scales[j]))
         finished=false
         for attempt in 0:20
-            xp, xm = Float64.(x), Float64.(x)
-            xp[j] += h;xm[j] -= h
+            xp[j]=Float64(x[j])+h
+            xm[j]=Float64(x[j])-h
             fp, fm = nothing, nothing;ep, em = nothing, nothing;sp,sm=nothing,nothing
             try
-                fp = Float64.(f(xp));sp=branch_signature===nothing ? nothing : branch_signature()
+                fp = sample!(plus,xp);sp=branch_signature===nothing ? nothing : branch_signature()
             catch err
                 ep = err
             end
             try
-                fm = Float64.(f(xm));sm=branch_signature===nothing ? nothing : branch_signature()
+                fm = sample!(minus,xm);sm=branch_signature===nothing ? nothing : branch_signature()
             catch err
                 em = err
             end
@@ -527,6 +617,7 @@ function _law_cs_jacobian(f, x, scales; relative_step=2e-6, return_metadata=fals
             end
             finished=true;break
         end
+        xp[j]=xm[j]=Float64(x[j])
         finished || throw(ArgumentError("could not remain on the actual bounded-flow branch at state column $j"))
     end
     all(isfinite, J) || throw(ArgumentError("finite-difference residual Jacobian is non-finite"))
@@ -637,11 +728,11 @@ function _law_implicit_predictor_row_scales(candidate,samples;plan=nothing)
     end for k in 1:length(samples)-1]
 end
 
-"""Propagate perturbations over an actual implicit-Euler trajectory window.
+"""Propagate perturbations over an accepted implicit trajectory window.
 
 `states` contains the initial state and every accepted state, while `times`
 contains their matching times. At each interval this differentiates the same
-backward-Euler residual solved by `solve_implicit_step`, solves the full tangent
+Euler or trapezoid residual solved by `solve_implicit_step`, solves the full tangent
 system (including algebraic variables), then carries the projected differential
 state perturbation to the next interval. The reported window growth is
 `log(sigma_max(P_scaled))/(t_end-t_start)` for the product of those discrete
@@ -652,8 +743,10 @@ function law_dae_window_growth(residual, index::StateIndex,
                               times::AbstractVector{<:Real};
                               state_scales=nothing, residual_scales=nothing,
                               initial_rates=nothing, step_residual_scales=nothing,
+                              step_method::Symbol=:backward_euler, recorded_rates=nothing,
                               relative_step::Real=2e-6,
                               trajectory_tolerance::Real=1e-3)
+    trapezoid=require_implicit_step_method(step_method)===:implicit_trapezoid
     length(states) >= 2 || throw(ArgumentError("window needs an initial state and at least one accepted step"))
     length(times) == length(states) || throw(DimensionMismatch("times and states must have matching lengths"))
     all(isfinite, times) && all(diff(Float64.(times)) .> 0) || throw(ArgumentError("trajectory times must be finite and strictly increasing"))
@@ -695,7 +788,9 @@ function law_dae_window_growth(residual, index::StateIndex,
         scaled_step_residual_norm=residual_norms, duration_s=Float64(times[end]-times[1]),
         one_sided_state_jacobian_columns=0,
         failure="consistent initial rates are required to determine the DAE tangent space")
-    initial_A = _law_cs_jacobian(z -> f(rates0,z,t0),y0,scales;relative_step)
+    initial_jac = _law_cs_jacobian(z -> f(rates0,z,t0),y0,scales;relative_step,return_metadata=true)
+    initial_A=initial_jac.jacobian
+    incoming_ranks=Int[]
     initial_B = _law_cs_jacobian(v -> f(v,y0,t0),rates0,diff_scales.*rate_factors;relative_step)
     left = nullspace(transpose(initial_B);rtol=1e-7)
     algebraic_positions=setdiff(collect(1:n),positions)
@@ -711,6 +806,18 @@ function law_dae_window_growth(residual, index::StateIndex,
         one_sided_state_jacobian_columns=0,
         failure="no consistent differential perturbation direction or unsupported DAE index")
     P = basis
+    D=Diagonal(diff_scales)
+    if trapezoid
+        initial_rates!==nothing && recorded_rates!==nothing && length(recorded_rates)==length(states) &&
+            all(v->length(v)==nd && all(isfinite,v),recorded_rates) && first(recorded_rates)==rates0 ||
+            throw(ArgumentError("trapezoid tangent requires every accepted rate, including the initial rate"))
+        # The preceding derivative is part of the discrete trapezoid
+        # residual. Determine its tangent from the consistent initial DAE.
+        initial_map=hcat(initial_B,initial_A[:,algebraic_positions])
+        scaled_initial=initial_map*Diagonal([diff_scales.*rate_factors;scales[algebraic_positions]])
+        rank(scaled_initial)==n || throw(ArgumentError("nonunique rate tangent for trapezoid stability window"))
+        rate_map=(initial_map \ (-initial_A[:,positions]*D*P))[1:nd,:]
+    end
 
     for k in 1:(length(states)-1)
         y0, y1 = Float64.(states[k]), Float64.(states[k+1])
@@ -721,6 +828,12 @@ function law_dae_window_growth(residual, index::StateIndex,
         step_rows=step_residual_scales===nothing ? rows : step_residual_scales[k]
         f = (rates, state, time) -> _law_cs_residual(residual, rates, state, time, step_rows)
         rates = (y1[positions] .- y0[positions]) .* rate_factors ./ dt
+        if trapezoid
+            defect=(rates.-(recorded_rates[k].+recorded_rates[k+1])./2).*dt./rate_factors./diff_scales
+            norm(defect,Inf)<=trajectory_tolerance ||
+                throw(ArgumentError("recorded rates do not integrate to the accepted trajectory at step $k"))
+            rates=recorded_rates[k+1]
+        end
         t1 = Float64(times[k+1])
         r0 = f(rates, y1, t1)
         nr = norm(r0, Inf)
@@ -739,10 +852,12 @@ function law_dae_window_growth(residual, index::StateIndex,
         rate_scales = diff_scales .* rate_factors ./ dt
         rate_jac = _law_cs_jacobian(v -> f(v, y1, t1), rates, rate_scales; relative_step)
         step_jac = copy(state_jac)
-        rhs_jac = rate_jac .* reshape(rate_factors,1,:) ./ dt
+        weights=rate_factors.*((trapezoid ? 2 : 1)/dt)
+        rhs_jac = rate_jac .* reshape(weights,1,:)
         step_jac[:, positions] .+= rhs_jac
+        rhs=trapezoid ? rhs_jac*D*P+rate_jac*rate_map : rhs_jac
         tangent = try
-            step_jac \ rhs_jac
+            step_jac \ rhs
         catch err
             return (status=:incomplete, window_growth_rate_s=NaN, amplification=NaN,
                     step_amplification=step_gains, scaled_step_residual_norm=residual_norms,
@@ -751,11 +866,19 @@ function law_dae_window_growth(residual, index::StateIndex,
                     failure="singular implicit tangent system at step $k: $(sprint(showerror, err))")
         end
         step_map = tangent[positions, :]
-        scaled_map = Diagonal(1.0 ./ diff_scales) * step_map * Diagonal(diff_scales)
-        # Restrict this step to perturbations actually reachable from the
-        # consistent initial tangent space, not to arbitrary DAE states.
-        reachable = Matrix(qr(P).Q)[:,1:size(P,2)]
-        gain = opnorm(scaled_map * reachable, 2)
+        # Restrict each gain to the actually reachable tangent space.
+        if trapezoid
+            rate_map=Diagonal(weights)*(step_map-D*P)-rate_map
+            next=Diagonal(1.0 ./ diff_scales)*step_map
+            rank(P)==size(P,2) || throw(ArgumentError("rank loss in trapezoid tangent propagation"))
+            push!(incoming_ranks,size(P,2))
+            gain=opnorm(next / Matrix(qr(P).R),2)
+        else
+            scaled_map = Diagonal(1.0 ./ diff_scales) * step_map * D
+            gain,r=_law_reachable_gain(scaled_map,P)
+            push!(incoming_ranks,r)
+            next=scaled_map*P
+        end
         isfinite(gain) || return (status=:incomplete, window_growth_rate_s=NaN,
             amplification=NaN, step_amplification=step_gains,
             scaled_step_residual_norm=residual_norms,
@@ -763,13 +886,18 @@ function law_dae_window_growth(residual, index::StateIndex,
             one_sided_state_jacobian_columns=one_sided_state_columns,
             failure="non-finite tangent gain at step $k")
         push!(step_gains, gain)
-        P = scaled_map * P
+        P = next
     end
-    amplification = opnorm(P, 2)
+    decomposition=svd(P;full=false)
+    amplification=first(decomposition.S)
+    direction=_law_window_direction(index,states,times,scales,positions,D,basis,P,decomposition,
+        initial_jac.one_sided_columns+one_sided_state_columns)
+    direction["incoming_rank_by_step"]=incoming_ranks
+    direction["reachable_step_maxima"]=step_gains
     duration = Float64(times[end] - times[1])
     growth = amplification > 0 ? log(amplification) / duration : -Inf
     (status=:computed, window_growth_rate_s=growth, amplification=amplification,
      step_amplification=step_gains, scaled_step_residual_norm=residual_norms,
-     duration_s=duration, differential_state_count=nd,
+     duration_s=duration, differential_state_count=nd, dominant_direction=direction,
      one_sided_state_jacobian_columns=one_sided_state_columns, failure="")
 end

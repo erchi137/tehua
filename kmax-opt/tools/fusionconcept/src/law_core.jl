@@ -329,7 +329,7 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
                            y::AbstractVector{<:Real}, t::Real;
                            plan::Union{Nothing,LawExecutionPlan}=nothing,
                            residual_trial::Bool=false,observe_builtin_domains::Bool=false,
-                           capture_traces::Bool=true)
+                           capture_traces::Bool=true,probe_cache=nothing)
     execution = plan === nothing ? build_execution_plan(candidate) : plan
     execution.candidate === candidate || throw(ArgumentError(
         "execution plan belongs to a different Candidate; rebuild through complete_construction!"))
@@ -344,7 +344,18 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
     yvalues = Float64.(y)
     ydotvalues = Float64.(ydot)
     semantic_runtime_domain_check(candidate,index,yvalues)
-    computed = Dict{Tuple{String,String},Any}()
+    # A cache belongs to one immutable forcing snapshot and one plan.
+    # Invalidate before doing any work so a failed domain probe cannot
+    # publish partially evaluated values to the next side of a difference.
+    reuse=false
+    if probe_cache!==nothing
+        residual_trial && !capture_traces && !observe_builtin_domains &&
+            probe_cache.plan===execution || throw(ArgumentError("invalid tangent cache scope"))
+        reuse=probe_cache.valid[] && isequal(t,probe_cache.time[])
+        probe_cache.valid[]=false
+        empty!(probe_cache.dirty)
+    end
+    computed = probe_cache===nothing ? Dict{Tuple{String,String},Any}() : probe_cache.computed
     equation_traces = Dict{String,Dict{String,Any}}()
     operator_traces = Dict{String,Dict{String,Any}}()
     for block in index.blocks
@@ -355,6 +366,7 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
     # runtime y and ydot replace only the corresponding declared state ports.
     for id in execution.source_operator_ids
         op = candidate.operators[id]
+        reuse && op.kind!=:state && continue
         if op.kind == :input_data
             # Keep the values actually consumed by this evaluation. Inputs may
             # subsequently change, e.g. a time-step parameter on an adaptive
@@ -370,6 +382,16 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
         elseif op.kind == :state
             block = execution.state_blocks_by_id[id]
             for (name, port) in op.outputs
+                if reuse
+                    if name=="value"
+                        all(i->isequal(yvalues[i],probe_cache.y[i]),block.value_range) && continue
+                    elseif name=="rate"
+                        all(i->isequal(ydotvalues[i],probe_cache.rates[i]),block.rate_range) && continue
+                    else
+                        continue
+                    end
+                    push!(probe_cache.dirty,(id,name))
+                end
                 if name == "value"
                     value = _state_value_shape(block, view(yvalues, block.value_range))
                 elseif name == "rate"
@@ -402,6 +424,10 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
     for id in execution.operator_order
         op = candidate.operators[id]
         compiled = execution.ast_plans[id]
+        if reuse
+            any(b->(b.source.operator,b.source.port) in probe_cache.dirty,compiled.bindings) || continue
+            push!(probe_cache.dirty,(id,compiled.output.name))
+        end
         empty!(inputs)
         for binding in compiled.bindings
             value = computed[(binding.source.operator,binding.source.port)]
@@ -424,15 +450,15 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
 
     equations = execution.equation_ids
     residual_by_equation = Dict{String,Any}()
-    residual_parts = Vector{Float64}[]
+    residual=Float64[]
+    sizehint!(residual,index.unknown_count)
     for id in equations
         op = candidate.operators[id]
         name = only(keys(op.outputs))
         value = computed[(id, name)]
-        residual_by_equation[id] = value
-        push!(residual_parts, value isa Number ? [Float64(value)] : Float64.(vec(value)))
+        probe_cache===nothing && (residual_by_equation[id] = value)
+        value isa Number ? push!(residual,value) : append!(residual,vec(value))
     end
-    residual = reduce(vcat, residual_parts; init=Float64[])
     if length(residual) != index.unknown_count
         missing = index.unknown_count - length(residual)
         condition = missing > 0 ? "underdetermined by $missing residual row(s)" : "overdetermined by $(-missing) residual row(s)"
@@ -440,8 +466,15 @@ function assemble_residual(candidate::Candidate, ydot::AbstractVector{<:Real},
         throw(DimensionMismatch("equation/state dimension conflict: $(length(residual)) residual components for $(index.unknown_count) unknowns ($(index.differential_count) differential, $(index.unknown_count-index.differential_count) algebraic), $condition; declared states=[$state_ids], equation blocks=[$(join(equations, ", "))]"))
     end
     all(isfinite, residual) || throw(ArgumentError("assembled residual contains non-finite values"))
+    if probe_cache!==nothing
+        copyto!(probe_cache.y,yvalues)
+        copyto!(probe_cache.rates,ydotvalues)
+        probe_cache.time[]=Float64(t)
+        probe_cache.valid[]=true
+    end
     execution.stats["residual_calls"] += 1
     execution.stats["residual_seconds"] += (time_ns() - residual_started_ns) / 1e9
+    probe_cache===nothing || return (;residual)
     Evaluation(candidate_id=candidate.id, candidate_name=candidate.name,
                residual=residual, residual_by_equation=residual_by_equation,
                equation_traces=equation_traces, operator_traces=operator_traces,

@@ -190,6 +190,10 @@ function assess_system_energy_closure!(energy,candidate,samples,cycle,task,bound
     net=regime=="closed_cycle" ? get(cycle,"net_output_by_cycle_J","unknown") : energy["E_net_adj"]
     if certified && (net isa Real || net isa AbstractVector)
         energy["net_output_certification"]=Dict{String,Any}("status"=>"computed","regime"=>regime,"net_output_J"=>net)
+        if closed && get(cycle,"first_observed_cycle",1)>1
+            merge!(energy["net_output_certification"],Dict("first_observed_cycle"=>cycle["first_observed_cycle"],
+                "startup_net_J"=>cycle["startup_net_J"],"full_net_output_by_cycle_J"=>cycle["full_net_output_by_cycle_J"]))
+        end
     else
         energy["net_output_certification"]=Dict{String,Any}("status"=>"incomplete","regime"=>regime)
     end

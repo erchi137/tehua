@@ -75,7 +75,7 @@ end
 """Reconstruct each declared store's finite-window balance from state change and process traces."""
 function semantic_conserved_report(compilation::SemanticCompilation,start::Evaluation,trajectory;
                                    balance_tolerance::Real=1e-2,initial_rate_known::Bool=true,
-                                   propagate_model_support::Bool=true)
+                                   propagate_model_support::Bool=true,stability_duration_s=nothing)
     _sem_validate_conserved_source_bindings(compilation.model)
     isempty(compilation.model.conserved_processes) && isempty(compilation.model.algebraic_relations) &&
         isempty(compilation.model.residual_relations) && isempty(compilation.model.derived_relations) &&
@@ -113,9 +113,16 @@ function semantic_conserved_report(compilation::SemanticCompilation,start::Evalu
         block=only(filter(b->b.operator_id==state_id,start.state_index.blocks))
         first_value=_state_value_shape(block,view(start.y,block.value_range))
         last_value=_state_value_shape(block,view(last(samples).y,block.value_range))
-        compensated=store.quantity=="geometry_displacement" && first_value isa Real && length(block.value_range)==1
-        state_low(sample)=compensated && sample.state_roundoff!==nothing ?
-            sample.state_roundoff[only(block.value_range)] : 0.0
+        compensated=block.rate_range!==nothing && any(s->s.state_roundoff!==nothing &&
+            !iszero(view(s.state_roundoff,block.value_range)),samples)
+        function state_low(sample)
+            compensated || return 0.
+            sample.state_roundoff===nothing && return zero(first_value)
+            low=view(sample.state_roundoff,block.value_range)
+            all(j->abs(sample.state_roundoff[j])<=eps(sample.y[j]),block.value_range) ||
+                throw(ArgumentError("inventory offset exceeds the local state spacing"))
+            _state_value_shape(block,low)
+        end
         contributions=Dict{String,TypedPhysicalValue}()
         gross_contribution_scale=0.0
         step_sums=(owned_derived || require_step_balance) ? [first_value isa Real ? 0.0 : zeros(size(first_value)) for _ in widths] : Any[]
@@ -150,8 +157,8 @@ function semantic_conserved_report(compilation::SemanticCompilation,start::Evalu
             continue
         end
         delta=last_value .- first_value
-        scalar_state_roundoff=state_low(last(samples))-state_low(start)
-        iszero(scalar_state_roundoff) || (delta+=scalar_state_roundoff)
+        offset=state_low(last(samples))-state_low(start)
+        iszero(offset) || (delta+=offset)
         magnitude(x)=x isa Real ? abs(x) : maximum(abs,x;init=0.0)
         # Net transfers can cancel over a real cycle; scale the defect by the
         # actual gross contribution as well as net changes. This does not alter
@@ -159,7 +166,8 @@ function semantic_conserved_report(compilation::SemanticCompilation,start::Evalu
         scale=max(magnitude(delta),maximum(magnitude(v.value) for v in values(contributions)),gross_contribution_scale,store.reference_scale*1e-12)
         result=independent_balance(TypedPhysicalValue(first_value,store.type.physical),
             TypedPhysicalValue(last_value,store.type.physical),contributions;
-            required=sort!(collect(keys(contributions))),scale,tolerance=balance_tolerance,scalar_state_roundoff)
+            required=sort!(collect(keys(contributions))),scale,tolerance=balance_tolerance,
+            state_roundoff=compensated ? offset : nothing)
         step_checks=Dict{String,Any}[]
         if (owned_derived || require_step_balance)
             for k in eachindex(widths)
@@ -251,6 +259,13 @@ function semantic_conserved_report(compilation::SemanticCompilation,start::Evalu
     end
     scope="declared process contributions only; no inference of omitted sources, outputs, field energies or physical feasibility"
     stability_request=get(compilation.model.physical_task,"stability_evaluation",nothing)
+    if stability_duration_s!==nothing
+        isfinite(stability_duration_s) && stability_duration_s>0 || throw(ArgumentError("positive stability interval required"))
+        requested=something(stability_request,Dict{String,Any}())
+        isapprox(get(requested,"duration_s",stability_duration_s),stability_duration_s;rtol=1e-12) ||
+            throw(ArgumentError("stability request differs from the physical task"))
+        stability_request=merge(requested,Dict{String,Any}("window"=>true,"duration_s"=>stability_duration_s))
+    end
     stability = Dict{String,Any}(
         "status"=>"not_applicable",
         "reason"=>"the declared task does not request an equilibrium or window stability evaluation",
@@ -271,6 +286,8 @@ function semantic_conserved_report(compilation::SemanticCompilation,start::Evalu
         requested=[stability[k]["status"] for (k,enabled) in (("equilibrium",eq),("window",win)) if enabled]
         stability_status=all(==("computed"),requested) ? "computed" : "incomplete"
     end
+    stability_evidence=stability_window_decision(stability_request,stability)
+    stability_status=stability_evidence["status"]
     engineering = semantic_declared_constraints(compilation,samples)
     spatial_face_account = semantic_spatial_face_account(compilation,samples;step_method)
     boundary_ledger = semantic_boundary_ledger(compilation,samples;spatial_face_account,step_method)
@@ -302,12 +319,13 @@ function semantic_conserved_report(compilation::SemanticCompilation,start::Evalu
     issues=physical_issue_records(physical,applicability,uncertainty)
     objectives=semantic_declared_objectives(compilation,system_energy,boundary_ledger,stability,cycle)
     feedback=semantic_failure_feedback(compilation,engineering,boundary_ledger,system_energy;objectives=objectives)
-    capabilities=semantic_evaluation_capabilities(compilation,all_balanced,engineering,stability_status,system_energy,material_ledger,cycle,objectives,feedback;initial_rate_known,applicability)
+    capabilities=semantic_evaluation_capabilities(compilation,all_balanced,engineering,stability_status,system_energy,material_ledger,cycle,objectives,feedback;initial_rate_known,applicability,stability_evidence)
     apply_physical_decision!(capabilities,issues)
     result_status=capabilities["result_status"]
     failure_classes=String[]
     !all_balanced && push!(failure_classes,"incomplete_account")
-    feedback["classification"]=="physical_not_met" && push!(failure_classes,"physical_not_met")
+    (feedback["classification"]=="physical_not_met" || stability_evidence["decision"]=="not_met") &&
+        push!(failure_classes,"physical_not_met")
     capabilities["full_evaluation"]["status"]!="computed_for_declared_task" && push!(failure_classes,"unknown_or_incomplete_metrics")
     result_status=="borderline" && push!(failure_classes,"borderline")
     isempty(failure_classes) && push!(failure_classes,"none")

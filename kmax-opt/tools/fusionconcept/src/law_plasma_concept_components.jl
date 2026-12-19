@@ -65,12 +65,61 @@ function shell_coil_end_line(coils,radius,axial_end;steps=32)
         point,b=next,bn
     end
     segment_field=(strengths[1:end-1]+strengths[2:end])/2
-    lo,hi=extrema(strengths)
-    (;ratio=hi/lo,length=last(path),weight=flute_curvature_integral(path,segment_field,
+    hi=maximum(strengths)
+    # Only the upstream mirror enters the loss cone. The two apertures
+    # are related by magnetic flux conservation, including deep expanders.
+    (;ratio=hi/first(strengths),expansion=hi/last(strengths),length=last(path),path,strengths,segment_field,curvature,radius,
+        weight=flute_curvature_integral(path,segment_field,
         curvature,ones(steps),radius))
 end
 
-function shell_coil_coupling(g,geometry,bulk)
+# Isothermal magnetic nozzle, A B = const, sonic at the field maximum.
+# The second branch is the isentropic monatomic sensitivity calculation.
+function nozzle_pressure_ratio(b,downstream,adiabatic)
+    0<b<=1 || throw(DomainError(b,"invalid normalized nozzle field"))
+    b==1 && return 1.0
+    f(M)=log(M)-log(b)+(adiabatic ? 2log(4/(3+M^2)) : (1-M^2)/2)
+    M=downstream ? bracketed_root(f,1.,4/b) : bracketed_root(f,b/4,1.)
+    adiabatic ? (4/(3+M^2))^2.5 : exp((1-M^2)/2)
+end
+
+function axial_flute_profiles(line,kinetic)
+    (;path,strengths,segment_field,curvature,radius)=line
+    peak,j=findmax(strengths)
+    j>1 && all(>=(0),diff(strengths[1:j])) && all(<=(0),diff(strengths[j:end])) ||
+        return nothing
+    field=segment_field./peak
+    mid=first(strengths)/peak
+    mid<1 || return nothing
+    integral(p)=flute_curvature_integral(path,segment_field,curvature,p,radius)
+    # Gaussian and flat profiles are sensitivity cases, never the fitted state.
+    gaussian=integral([2exp(-((i-0.5)/length(field))^2) for i in eachindex(field)])
+    if kinetic
+        # Empty cone: trapped particles satisfy |v_parallel/v| < c.
+        # Integrate parallel and one transverse moment of an isotropic
+        # source truncated at c. Normalize by scalar midplane pressure.
+        # Beyond the turning surface only the escaping population remains.
+        c0=sqrt(1-mid)
+        c=[i<j ? sqrt(1-field[i]) : 0.0 for i in eachindex(field)]
+        trapped=integral((1.5 .* c .+ 0.5 .* c.^3)./c0)
+        isotropic=integral(2 .* c ./ c0)
+        return [trapped,isotropic,gaussian,2line.weight]
+    end
+    nozzle(ad)=integral([2nozzle_pressure_ratio(b,i>=j,ad)/nozzle_pressure_ratio(mid,false,ad)
+                         for (i,b) in pairs(field)])
+    [nozzle(false),nozzle(true),gaussian,2line.weight]
+end
+
+# Enclose all declared profiles separately on each shell. Include both
+# changes in the joint winding/trace refinement, without cancellation.
+function flute_weight_envelope(grids)
+    a,b,c=grids
+    padding=abs.(b.-a).+abs.(c.-b)
+    (;value=c[1],lower=minimum(min.(a,b,c).-padding),upper=maximum(max.(a,b,c).+padding),
+        gaussian=c[3],flat=c[4],mesh=maximum(padding))
+end
+
+function shell_coil_coupling(g,geometry,bulk;flute_closure=nothing)
     haskey(g,"curve_coils") || return nothing
     coils=shell_curve_coils(g)
     vacuum=shell_vacuum_field(g,geometry.edges,coils)
@@ -82,26 +131,89 @@ function shell_coil_coupling(g,geometry,bulk)
     outer=get(g,"axial_exhaust_radius_m",last(geometry.edges))
     ratios,curvature,throat_per_speed=zeros(length(geometry.centers)),zeros(length(geometry.centers)),zeros(length(geometry.centers))
     connection_length=zero(ratios)
+    expansions=zero(ratios)
+    inverse_mirror=zero(ratios)
+    anchor=get(g,"expander_hydrogen",nothing)
+    anchor_moments=(value=zero(ratios),lower=zero(ratios),upper=zero(ratios))
+    if anchor!==nothing
+        bulk=="gas_dynamic" && all(k->finite_concept_value(anchor[k]) && anchor[k]>0,
+            ("particles_s","electric_W","efficiency")) && anchor["efficiency"]<=1 ||
+            throw(ArgumentError("requires independent steady proton source, electricity and efficiency"))
+    end
     axial_end=g["length_m"]*get(g["curve_coils"],"end_extent_fraction",0.5)
+    d=g["curve_coils"]
+    supported=flute_closure in ("pitch_angle_scattering","gas_dynamic") &&
+        g["metric"]=="cylindrical" && !haskey(d,"paths_m") && iszero(d["helical_pitch_m"]) &&
+        d["count"]%get(d,"stations",2)==0
+    refined=supported ? [shell_curve_coils(g;axial_segments=n) for n in (64,128)] : nothing
+    nominal=zero(ratios)
+    bounds=(lower=zero(ratios),upper=zero(ratios),flat=zero(ratios),gaussian=zero(ratios),mesh=zero(ratios))
     for (i,r) in pairs(geometry.centers)
         inner<r<outer || continue
         lines=[shell_coil_end_line(coils,r,z) for z in (-axial_end,axial_end)]
         ratios[i]=minimum(line.ratio for line in lines)
+        inverse_mirror[i]=sum(inv(l.ratio) for l in lines)/2
+        expansions[i]=sum(l.expansion/l.ratio for l in lines)/(2inverse_mirror[i])
         curvature[i]=sum(line.weight for line in lines)
+        if supported
+            grids=[lines,([shell_coil_end_line(set,r,z;steps=n) for z in (-axial_end,axial_end)]
+                for (set,n) in zip(refined,(64,128)))...]
+            profiles=[[axial_flute_profiles(line,flute_closure=="pitch_angle_scattering") for line in grid]
+                      for grid in grids]
+            if any(p->any(isnothing,p),profiles)
+                supported=false
+            else
+                if anchor!==nothing
+                    # Independent sonic hydrogen stream launched at each throat.
+                    # Uniform source per midplane area, A(s) B(s) constant.
+                    # 5 kT pair enthalpy + kT drift + atomic binding per pair.
+                    area=2π*(outer^2-inner^2)
+                    flux=anchor["particles_s"]/area
+                    kT=(anchor["electric_W"]*anchor["efficiency"]/anchor["particles_s"]-
+                        13.5984346BENCHMARK_EV)/6
+                    kT>0 || throw(DomainError(kT,"expander power cannot ionize the feed"))
+                    speed=sqrt(2kT/(1.00727647BENCHMARK_U))
+                    function stream(l)
+                        j=argmax(l.strengths)
+                        j<length(l.path) || throw(ArgumentError("anchor has no downstream path"))
+                        p=[i>=j ? 2kT*flux/speed*b/first(l.strengths) : 0.0
+                            for (i,b) in pairs(l.segment_field)]
+                        all(2BENCHMARK_MU0 .*p .< l.segment_field.^2) ||
+                            throw(ArgumentError("anchor exceeds local magnetic pressure"))
+                        flute_curvature_integral(l.path,l.segment_field,l.curvature,2 .*p,l.radius)
+                    end
+                    a,b,c=[sum(stream,grid) for grid in grids]
+                    pad=abs(b-a)+abs(c-b)
+                    anchor_moments.value[i]=c
+                    anchor_moments.lower[i]=min(a,b,c)-pad
+                    anchor_moments.upper[i]=max(a,b,c)+pad
+                end
+                envelope=flute_weight_envelope(sum.(profiles))
+                nominal[i]=envelope.value
+                for key in keys(bounds)
+                    bounds[key][i]=envelope[key]
+                end
+            end
+        end
         connection_length[i]=sum(line.length for line in lines)/length(lines)
         # Flux-tube reduction of the two end areas and density drops, divided
         # by the represented path length. Recovers 2d/(LR) for a symmetric tube.
         throat_per_speed[i]=sum(benchmark_throat_density_ratio(line.ratio)/line.ratio for line in lines)/
             sum(line.length for line in lines)
     end
-    (;vacuum,local_field,ratios,curvature,throat_per_speed,connection_length)
+    supported && (curvature=nominal)
+    (;vacuum,local_field,ratios,curvature,throat_per_speed,connection_length,expansions,inverse_mirror,anchor_moments,
+        flute_bounds=supported ? bounds : nothing)
 end
 
-function cylindrical_winding_positions(length_m,count,stations,spacing,core,pitch;separate_packs)
+function cylindrical_winding_positions(length_m,count,stations,spacing,core,pitch;separate_packs,
+        pack_spacing_m=2.05*(core+abs(pitch)))
     2<=stations<=count || throw(ArgumentError("invalid mirror winding stations"))
     center=length_m*spacing
     0<center<=length_m/2 || throw(ArgumentError("mirror winding must lie within the modeled axial region"))
-    pack_spacing=2.05*(core+abs(pitch))
+    pack_spacing=pack_spacing_m
+    isfinite(pack_spacing) && pack_spacing>2*(core+abs(pitch)) ||
+        throw(ArgumentError("axial winding pack spacing must clear both conductors"))
     if separate_packs
         half_widths=[pack_spacing*((count-j)÷stations)/2 for j in 1:stations]
         step=maximum(half_widths[1:end-1].+half_widths[2:end])+pack_spacing
@@ -122,7 +234,7 @@ function cylindrical_winding_positions(length_m,count,stations,spacing,core,pitc
     positions
 end
 
-function shell_curve_coils(g)
+function shell_curve_coils(g;axial_segments=32)
     design=g["curve_coils"]
     core=design["wire_radius_m"]
     I=design["current_A"]
@@ -177,10 +289,10 @@ function shell_curve_coils(g)
     stations=get(design,"stations",2)
     stations isa Integer || throw(ArgumentError("invalid mirror winding stations"))
     centers=cylindrical_winding_positions(g["length_m"],count,stations,get(design,"spacing_fraction",0.4),
-        core,pitch;separate_packs=haskey(g,"radial_build"))
+        core,pitch;separate_packs=haskey(g,"radial_build"),pack_spacing_m=get(design,"pack_spacing_m",2.05*(core+abs(pitch))))
     map(centers) do center
         curve(θ)=(radius*cos(θ),radius*sin(θ),center+pitch*sin(mode*θ))
-        CurveCoil(curve;current_A=I,radius_m=core,segments=32)
+        CurveCoil(curve;current_A=I,radius_m=core,segments=axial_segments)
     end
 end
 

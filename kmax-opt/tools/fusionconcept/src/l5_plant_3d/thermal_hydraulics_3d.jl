@@ -5,7 +5,7 @@ excludes vacuum and ports completely, including their conductance. Conductive fa
 harmonic two-point fluxes; advection uses conservative first-order upwind
 enthalpy. Geometrical voxel and advection errors require mesh convergence.
 """
-struct ThermalGrid
+mutable struct ThermalGrid
     edges_m::NTuple{3,Vector{Float64}}
     centres_m::Matrix{Float64}
     volumes_m3::Vector{Float64}
@@ -14,6 +14,173 @@ struct ThermalGrid
     shape::NTuple{3,Int}
     cell_index::Array{Int,3}
     cartesian_cells::Vector{Int}
+    material_owner::Dict{Tuple{Int,Int},Int}
+    components::Dict{Tuple{Int,Int},Vector{Int}}
+end
+ThermalGrid(args::Vararg{Any,8})=ThermalGrid(args...,Dict{Tuple{Int,Int},Int}(),Dict{Tuple{Int,Int},Vector{Int}}())
+
+# One FV unknown per face-connected material fragment. Vacuum has none.
+const CutColumn=Vector{Tuple{Float64,Float64,Int}}
+function cut_thermal_cells!(grid,tags,cuts,weights;rules=nothing)
+    dims=grid.shape;ids=LinearIndices(dims);indices=CartesianIndices(dims)
+    widths=diff.(grid.edges_m)
+    base=(;weights,nodes=cumsum(collect(weights)).-collect(weights)./2)
+    rule(a,i)=rules===nothing ? base : rules[a][i]
+    owner=grid.material_owner
+    ordered=sort!(collect(keys(cuts)))
+    old=length(grid.volumes_m3)
+    function allocate(id)
+        push!(grid.cartesian_cells,id)
+        push!(grid.volumes_m3,0.)
+        length(grid.volumes_m3)
+    end
+    # Label each interval by face connectivity, starting with the centre
+    # component so the structural cell retains its physical material.
+    for id in ordered
+        cols=cuts[id];I=indices[id]
+        labels=map(col->zeros(Int,length(col)),cols)
+        stack=NTuple{3,Int}[]
+        nx,ny=size(cols)
+        for firstpass in (true,false),b in 1:ny,a in 1:nx
+            firstpass && (a!=cld(nx,2) || b!=cld(ny,2)) && continue
+            for (k,(lo,hi,r)) in pairs(cols[a,b])
+                (r==0 || labels[a,b][k]!=0) && continue
+                firstpass && !(lo<=widths[3][I[3]]/2<=hi) && continue
+                key=(id,r)
+                if haskey(owner,key)
+                    c=allocate(id)
+                    push!(get!(grid.components,key,Int[owner[key]]),c)
+                else
+                    c=tags[id]==r ? grid.cell_index[id] : allocate(id)
+                    owner[key]=c
+                end
+                labels[a,b][k]=c
+                push!(stack,(a,b,k))
+                while !isempty(stack)
+                    u,v,t=pop!(stack)
+                    l,h,_=cols[u,v][t]
+                    for (x,y) in ((u-1,v),(u+1,v),(u,v-1),(u,v+1),(u,v))
+                        1<=x<=nx && 1<=y<=ny || continue
+                        for (j,(low,high,zone)) in pairs(cols[x,y])
+                            zone==r && labels[x,y][j]==0 || continue
+                            overlap=min(h,high)-max(l,low)
+                            (overlap>0 || (x==u && y==v && overlap==0)) || continue
+                            labels[x,y][j]=c
+                            push!(stack,(x,y,j))
+                        end
+                    end
+                end
+            end
+        end
+        for i in eachindex(cols),k in eachindex(cols[i])
+            lo,hi,_=cols[i][k];cols[i][k]=(lo,hi,labels[i][k])
+        end
+    end
+    grid.centres_m=hcat(grid.centres_m,zeros(3,length(grid.volumes_m3)-old))
+    iscut=falses(dims)
+    for id in keys(cuts)
+        iscut[id]=true
+        c=grid.cell_index[id]
+        c>0 && (grid.volumes_m3[c]=0.)
+    end
+    filter!(edge->!iscut[grid.cartesian_cells[edge[1]]] && !iscut[grid.cartesian_cells[edge[2]]],grid.neighbours)
+    filter!(face->!iscut[grid.cartesian_cells[face.cell]],grid.boundary)
+    # Uncut neighbours retain their original exterior faces. A formerly
+    # vacant neighbour that is now cut must have its common face replaced.
+    adjacent(I,a,d)=CartesianIndex(ntuple(k->I[k]+(k==a ? d : 0),3))
+    function touches_cut(face)
+        J=adjacent(indices[grid.cartesian_cells[face.cell]],face.axis,face.side)
+        checkbounds(Bool,iscut,J) && iscut[J]
+    end
+    filter!(!touches_cut,grid.boundary)
+    contacts=Dict{Tuple{Int,Int},Float64}()
+    function joinface(l,r,a,A,dl,dr)
+        (l==r || A<=0) && return
+        if l*r==0
+            push!(grid.boundary,(cell=max(l,r),axis=a,side=l==0 ? -1 : 1,area_m2=A,distance_m=l==0 ? dr : dl))
+        else
+            pair=minmax(l,r)
+            contacts[pair]=get(contacts,pair,0.)+A
+        end
+    end
+    function lateral(left,right,a,w,dl,dr)
+        for (z0,z1,l) in left,(z2,z3,r) in right
+            joinface(l,r,a,w*(min(z1,z3)-max(z0,z2)),dl,dr)
+        end
+    end
+    for id in ordered
+        I=indices[id];dx,dy,dz=ntuple(a->widths[a][I[a]],3)
+        primary=grid.cell_index[id]
+        primary>0 && fill!(view(grid.centres_m,:,primary),0.)
+        rx=rule(1,I[1]);ry=rule(2,I[2])
+        for b in eachindex(ry.weights),a in eachindex(rx.weights)
+            col=cuts[id][a,b];area=dx*dy*rx.weights[a]*ry.weights[b]
+            for k in eachindex(col)
+                lo,hi,c=col[k]
+                if c>0
+                    volume=area*(hi-lo)
+                    grid.volumes_m3[c]+=volume
+                    for (axis,offset) in enumerate((dx*rx.nodes[a],dy*ry.nodes[b],(lo+hi)/2))
+                        grid.centres_m[axis,c]+=volume*(grid.edges_m[axis][I[axis]]+offset)
+                    end
+                end
+                if k>1
+                    z0,z1,prev=col[k-1]
+                    joinface(prev,c,3,area,(z1-z0)/2,(hi-lo)/2)
+                end
+            end
+        end
+    end
+    all(>(0),grid.volumes_m3) || throw(ArgumentError("thermal centre has no material volume"))
+    for (c,id) in enumerate(grid.cartesian_cells)
+        iscut[id] && (grid.centres_m[:,c]./=grid.volumes_m3[c])
+    end
+    for id in ordered
+        I=indices[id];cols=cuts[id]
+        dx,dy,dz=ntuple(a->widths[a][I[a]],3)
+        wx=rule(1,I[1]).weights;wy=rule(2,I[2]).weights
+        for b in eachindex(wy),a in eachindex(wx)
+            col=cols[a,b]
+            a<length(wx) && lateral(col,cols[a+1,b],1,dy*wy[b],dx*wx[a]/2,dx*wx[a+1]/2)
+            b<length(wy) && lateral(col,cols[a,b+1],2,dx*wx[a],dy*wy[b]/2,dy*wy[b+1]/2)
+        end
+        for axis in 1:3,side in (-1,1)
+            J=adjacent(I,axis,side)
+            inside=checkbounds(Bool,tags,J)
+            mixed=inside && iscut[J]
+            mixed && side<0 && continue
+            other=mixed ? cuts[ids[J]] : nothing
+            cell=inside ? grid.cell_index[J] : 0
+            otherwidth=inside ? widths[axis][J[axis]] : 0.
+            if axis==3
+                for b in eachindex(wy),a in eachindex(wx)
+                    z0,z1,c=(side>0 ? last : first)(cols[a,b])
+                    u,v,d=mixed ? first(other[a,b]) : (0.,otherwidth,cell)
+                    A=dx*dy*wx[a]*wy[b]
+                    side>0 ? joinface(c,d,3,A,(z1-z0)/2,(v-u)/2) : joinface(d,c,3,A,(v-u)/2,(z1-z0)/2)
+                end
+            else
+                normal,tangent=axis==1 ? (wx,wy) : (wy,wx)
+                edge=side>0 ? length(normal) : 1
+                dl=widths[axis][I[axis]]*normal[edge]/2
+                dr=otherwidth*(mixed ? first(rule(axis,J[axis]).weights) : 1.)/2
+                for k in eachindex(tangent)
+                    col=axis==1 ? cols[edge,k] : cols[k,edge]
+                    rhs=mixed ? (axis==1 ? other[1,k] : other[k,1]) : [(0.,dz,cell)]
+                    w=(axis==1 ? dy : dx)*tangent[k]
+                    side>0 ? lateral(col,rhs,axis,w,dl,dr) : lateral(rhs,col,axis,w,dr,dl)
+                end
+            end
+        end
+    end
+    # Use the material centroids of touching fragments.
+    for (l,r) in sort!(collect(keys(contacts)))
+        separation=sqrt(sum(a->abs2(grid.centres_m[a,l]-grid.centres_m[a,r]),1:3))
+        separation>0 || throw(DomainError((l,r),"coincident material centroids require refinement"))
+        vl=cbrt(grid.volumes_m3[l]);vr=cbrt(grid.volumes_m3[r])
+        push!(grid.neighbours,(l,r,contacts[(l,r)],separation*vl/(vl+vr),separation*vr/(vl+vr)))
+    end
+    grid
 end
 
 """Thermal partitions with global cell and face numbers for shared power ledgers.
@@ -207,16 +374,68 @@ function thermal_flux_residual(system,relative_T,rhs)
     residual
 end
 
+function thermal_factor(A,reduce_fill)
+    if reduce_fill
+        umfpack=SparseArrays.UMFPACK
+        control=umfpack.get_umfpack_control(eltype(A),eltype(A.rowval))
+        control[umfpack.JL_UMFPACK_ORDERING]=SparseArrays.LibSuiteSparse.UMFPACK_ORDERING_METIS_GUARD
+        lu(A;control)
+    else
+        lu(A)
+    end
+end
+
+"""Reuse the assembled conduction, advection and boundary flux operator.
+
+Heat capacities are extensive J/K for the same cells. Advance temperature
+increments, so even a short step on a hot wall has a measured energy debit.
+No steady temperature is substituted for an unknown initial condition.
+"""
+function thermal_time_operator(system,capacity_J_K,dt;reduce_fill=false)
+    hasproperty(system,:A) && hasproperty(system,:shifted_b) ||
+        throw(ArgumentError("transient thermal step requires an assembled flux operator"))
+    n=length(system.heat_W)
+    length(capacity_J_K)==n && all(c->isfinite(c)&&c>0,capacity_J_K) &&
+        isfinite(dt) && dt>0 || throw(ArgumentError("positive cell heat capacities and time step required"))
+    coefficients=Float64.(capacity_J_K)./dt
+    all(isfinite,coefficients) || throw(ArgumentError("unresolved thermal step"))
+    factor=thermal_factor(system.A+spdiagm(0=>coefficients),reduce_fill)
+    (;system,dt,coefficients,factor)
+end
+
+function thermal_implicit_step(operator,previous_relative_K,heat_W)
+    (;system,dt,coefficients,factor)=operator
+    reference=system.reference_temperature_K
+    length(previous_relative_K)==length(heat_W)==length(coefficients) &&
+        all(t->isfinite(t)&&t+reference>0,previous_relative_K) && all(isfinite,heat_W) ||
+        throw(ArgumentError("invalid transient thermal fields"))
+    rhs=(system.shifted_b.-system.heat_W).+heat_W
+    deficit=thermal_flux_residual(system,previous_relative_K,rhs)
+    change=factor\deficit
+    current=previous_relative_K.+change
+    temperature=current.+reference
+    all(t->isfinite(t)&&t>0,temperature) ||
+        throw(DomainError(extrema(temperature),"invalid temperature after thermal advance"))
+    storage=coefficients.*change
+    flux=thermal_flux_residual(system,current,rhs)
+    terms=thermal_power_terms(merge(system,(;heat_W)),current,reference)
+    input=sum(heat_W)*dt
+    outlet=terms.outlet*dt
+    loss=terms.losses*dt
+    stored=sum(storage)*dt
+    defect=input-outlet-loss-stored
+    scale=max(sum(abs,storage)*dt,sum(abs,heat_W)*dt,abs(outlet),abs(loss),floatmin(Float64))
+    residual=max(abs(defect),sum(abs,flux.-storage)*dt)/scale
+    isfinite(residual) && residual<1e-6 ||
+        throw(DomainError(residual,"transient thermal inventory differs from the face and enthalpy meters"))
+    (;system,temperature_K=temperature,relative_temperature_K=current,increment_K=change,
+        outlet_enthalpy_rise_W=terms.outlet,relative_defect=residual,source_J=input,
+        outlet_J=outlet,boundary_J=loss,storage_change_J=stored,defect_J=defect)
+end
+
 """Solve the same sparse balance with optional guarded METIS ordering for large warm meshes."""
 function solve_thermal(system;reduce_fill=false)
-    factor=if reduce_fill
-        umfpack=SparseArrays.UMFPACK
-        control=umfpack.get_umfpack_control(eltype(system.A),eltype(system.A.rowval))
-        control[umfpack.JL_UMFPACK_ORDERING]=SparseArrays.LibSuiteSparse.UMFPACK_ORDERING_METIS_GUARD
-        lu(system.A;control)
-    else
-        lu(system.A)
-    end
+    factor=thermal_factor(system.A,reduce_fill)
     reference=get(system,:reference_temperature_K,0.)
     rhs=get(system,:shifted_b,system.b)
     relative_T=factor\rhs
@@ -293,7 +512,10 @@ function solve_partitioned_thermal(grid::PartitionedThermalGrid{Nothing},conduct
     boundary_parts=port_parts(boundaries,face_owner,grid.face_offsets)
     relative=zeros(n);temperatures=zeros(n)
     reference=isempty(inlets) ? (isempty(boundaries) ? 0. : first(boundaries)[3]) : first(inlets)[4]
-    summaries=independent_plant_map(eachindex(grid.parts);threaded) do i
+    # Factor the largest independent block alone. Discard its factor before
+    # allocating the next block, keeping the physical interfaces unchanged.
+    largest=argmax(length.(getproperty.(grid.parts,:volumes_m3)))
+    function solve_part(i)
         cells=thermal_part_cells(grid,i)
         part=assemble_thermal(grid.parts[i],view(conductivity,cells);heat_W=view(heat,cells),
             flows=flow_parts[i],inlets=inlet_parts[i],outlets=outlet_parts[i],boundaries=boundary_parts[i])
@@ -303,6 +525,13 @@ function solve_partitioned_thermal(grid::PartitionedThermalGrid{Nothing},conduct
         (;result.external_heat_W,result.outlet_enthalpy_rise_W,result.boundary_heat_loss_W,
             result.balance_refinements,result.relative_linear_residual,relative_defect=result.balance.relative_defect)
     end
+    summaries=Vector{NamedTuple}(undef,length(grid.parts))
+    summaries[largest]=solve_part(largest)
+    if length(grid.parts[largest].volumes_m3)>100_000
+        GC.gc()
+    end
+    rest=filter(!=(largest),eachindex(grid.parts))
+    summaries[rest]=independent_plant_map(solve_part,rest;threaded)
     external_heat_W=sum(s.external_heat_W for s in summaries)
     outlet_enthalpy_rise_W=sum(s.outlet_enthalpy_rise_W for s in summaries)
     boundary_heat_loss_W=sum(s.boundary_heat_loss_W for s in summaries)

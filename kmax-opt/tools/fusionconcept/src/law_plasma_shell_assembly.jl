@@ -1,5 +1,5 @@
 """Assemble shell plasma physics as an ordinary conserved semantic input."""
-function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometry_reference=nothing,module_error_sample=Dict{String,Float64}())
+function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometry_reference=nothing,module_error_sample=Dict{String,Float64}(),startup_moments=nothing)
     modules=shell_module_bindings(config;error_sample=module_error_sample)
     module_limits=Dict{String,Any}()
     g, p, run = (config[k] for k in ("geometry","plasma","run"))
@@ -53,6 +53,23 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     initial_temperature(axis,edge) = BENCHMARK_EV/BENCHMARK_KB .* (axis .+ (edge-axis).*x_core.^2)
     te=initial_temperature(p["initial_electron_axis_eV"],p["initial_electron_edge_eV"])
     ti=initial_temperature(p["initial_ion_axis_eV"],p["initial_ion_edge_eV"])
+    thermal_profile=get(p,"initial_shell_thermal_profile",nothing)
+    if thermal_profile!==nothing
+        all(core) && mixture===nothing && haskey(config,"dt_fuel") &&
+            !haskey(config["dt_fuel"],"annular_closed_fueling") && !haskey(p,"initial_closed_pressure_shape") ||
+            throw(ArgumentError("incompatible fuel or pressure profile for measured D-T shells"))
+        for key in ("volumes_m3","electron_density_m3","electron_eV","ion_eV","ash_fraction")
+            values=get(thermal_profile,key,nothing)
+            values isa AbstractVector && length(values)==n &&
+                all(a->isfinite(a) && (key=="ash_fraction" ? 0<=a<0.5 : a>0),values) ||
+                throw(ArgumentError("invalid shell thermal profile $key"))
+        end
+        all(isapprox.(thermal_profile["volumes_m3"],v;rtol=1e-12,atol=0)) ||
+            throw(ArgumentError("shell volume changed since thermal projection"))
+        density=thermal_profile["electron_density_m3"].*scenario["density"]
+        te=thermal_profile["electron_eV"].*(BENCHMARK_EV/BENCHMARK_KB)
+        ti=thermal_profile["ion_eV"].*(BENCHMARK_EV/BENCHMARK_KB)
+    end
     if any(.!core)
         profile=p["open_shell_profile"]
         n_open,te_open,ti_open=benchmark_open_profile(profile,geometry.centers[.!core].-core_radius,radius-core_radius,
@@ -110,13 +127,14 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         "store:"*id
     end
     function scalar_store(id,quantity,unit,value;region,domain="positive",lower_bound=nothing,
-            scale=max(abs(value),1.0),rate_scale=nothing)
+            scale=max(abs(value),1.0),rate_scale=nothing,initial_rate_guess=nothing)
         row=Dict("id"=>id,"quantity"=>quantity,"unit"=>unit,"shape"=>"scalar","initial_value"=>value,
             "reference_scale"=>scale,"reference_rate_scale"=>min(scale/run["duration_s"],something(rate_scale,Inf)),
             "region_id"=>region,
             "ownership"=>id,"thermal"=>false,"physical_domain"=>domain,
             "initial_role"=>"independent")
         lower_bound===nothing || (row["lower_bound"]=lower_bound)
+        initial_rate_guess===nothing || (row["initial_rate_guess"]=initial_rate_guess)
         if quantity=="energy"
             row["energy_role"]="inventory"
             energy_owners[id]=id
@@ -196,8 +214,30 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
             confinement_loss && inventory in ("electron_energy","ion_energy") && push!(thermal_exhaust,rate)
         end
     end
-    function driver_profile(id,power_density,driver)
-        profile=parameter(id,"W/m^3",power_density;shape="cells")
+    fixed_cycle=shell_fixed_cycle(config)
+    function driver_profile(id,power_density,driver;units="W/m^3")
+        profile=parameter(id,units,power_density;shape="cells")
+        if haskey(driver,"cycle_duty")
+            driver["cycle_duty"]=="linear_ramps" && fixed_cycle!==nothing &&
+                id in ("rf_heating_profile","end_rf_heating_profile") &&
+                !any(k->haskey(driver,k),("sin2_period_s","startup_s","startup_ramp_s","shutdown_s","shutdown_ramp_s")) ||
+                throw(ArgumentError("cyclic RF duty requires a single fixed-volume phase clock"))
+            edges=fixed_cycle["phase_edges_s"]
+            params=["edge_$i"=>parameter(id*"_edge_$i","s",edges[i+1]) for i in 1:4]
+            return compute(id*"_during_cycle",["p"=>profile,"t"=>"time",params...],
+                "fraction"=>benchmark_node("shell_cycle_duty","1","scalar","\$t",["\$edge_$i" for i in 1:4]...),
+                "out"=>benchmark_node("multiply",units,"cells","\$p","fraction"))
+        end
+        if haskey(driver,"sin2_period_s")
+            period=driver["sin2_period_s"]
+            fixed_cycle!==nothing && id in ("rf_heating_profile","end_rf_heating_profile") &&
+                card_number(period) && period==last(fixed_cycle["phase_edges_s"]) &&
+                !any(k->haskey(driver,k),("startup_s","shutdown_s","startup_ramp_s","shutdown_ramp_s")) ||
+                throw(ArgumentError("periodic RF needs an unambiguous fixed-volume cycle with the same period"))
+            return compute(id*"_during_cycle",["p"=>profile,"t"=>"time","period"=>parameter(id*"_period","s",period)],
+                "fraction"=>benchmark_node("shell_periodic_envelope","1","scalar","\$t","\$period"),
+                "out"=>benchmark_node("multiply",units,"cells","\$p","fraction"))
+        end
         if haskey(driver,"startup_s")
             start,ramp=driver["startup_s"],driver["startup_ramp_s"]
             0 <= start < start+ramp <= get(driver,"shutdown_s",run["duration_s"])-get(driver,"shutdown_ramp_s",0.0) ||
@@ -209,7 +249,7 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
                 "fraction"=>benchmark_node("divide","1","scalar","elapsed","\$ramp"),
                 "positive"=>benchmark_node("maximum","1","scalar","fraction","\$zero"),
                 "limited"=>benchmark_node("minimum","1","scalar","positive","\$one"),
-                "out"=>benchmark_node("multiply","W/m^3","cells","\$p","limited"))
+                "out"=>benchmark_node("multiply",units,"cells","\$p","limited"))
         end
         haskey(driver,"shutdown_s") || return profile
         stop,ramp=driver["shutdown_s"],driver["shutdown_ramp_s"]
@@ -221,7 +261,7 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
             "fraction"=>benchmark_node("divide","1","scalar","remaining","\$ramp"),
             "positive"=>benchmark_node("maximum","1","scalar","fraction","\$zero"),
             "limited"=>benchmark_node("minimum","1","scalar","positive","\$one"),
-            "out"=>benchmark_node("multiply","W/m^3","cells","\$p","limited"))
+            "out"=>benchmark_node("multiply",units,"cells","\$p","limited"))
     end
     function driver_bypass(id,inventory,incident_power,fraction;port=nothing)
         0 <= fraction <= 1 || throw(ArgumentError("driver bypass fraction must be between zero and one"))
@@ -314,6 +354,12 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
             parameter(module_name(shield,"penetrating_charge_share"),"1",charge))
     end
     bulk=config["transport"]["bulk"]
+    outer=get(config["transport"],"outer",nothing)
+    outer in ("conducting_reservoir","bulk_exhaust") ||
+        throw(ArgumentError("unknown plasma outer thermal boundary"))
+    haskey(get(config,"l5_verification",Dict()),"radial_heat_receiver") &&
+        !(outer=="conducting_reservoir" && bulk=="gas_dynamic") &&
+        throw(ArgumentError("a direct radial heat receiver requires an open conducting thermal boundary"))
     closed_sol=bulk=="closed_field_core" && g["metric"]=="toroidal" &&
         (get(g,"plasma_current_A",0)>0 || traced!==nothing) &&
         config["transport"]["outer"]=="conducting_reservoir"
@@ -328,9 +374,15 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         (magnet===nothing || neutron_transport!==nothing || !shell_mixture_has_neutrons(mixture)) ||
             throw(ArgumentError("a neutron-producing mixture needs channel-specific first-wall and winding exposure"))
     end
+    if sol_model!==nothing && haskey(sol_model,"table_electron_densities_m3")
+        sem["sol_density_line_contract"]=sol_density_line_contract(sol_model)
+    end
     sol_penetration=sol_model===nothing ? 0.0 : sol_model["core_penetration"]
     sol_charge=sol_model===nothing ? 0.0 : sol_model["mean_charge"]
     sol_seed=sol_model===nothing ? 0.0 : sol_model["impurity_fraction"]
+    sol_charge2=sol_model===nothing ? 0. : get(sol_model,"mean_squared_charge",sol_charge^2)
+    isfinite(sol_charge2) && sol_charge2>=sol_charge^2-8eps(sol_charge^2) ||
+        throw(ArgumentError("inconsistent seed charge moments"))
     core_seed=sol_seed*sol_penetration
     trace_impurity=get(config,"impurity_lines",Dict())
     trace_number=get(trace_impurity,"electron_fraction",0.0)
@@ -349,6 +401,7 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     end
     blanket=plant!==nothing && fuel!==nothing && !hasproperty(neutron_transport,:breeding_error) ?
         shell_blanket(config,geometry,coil,core_radius) : nothing
+    coupled_radial=closed_sol && sol_model!==nothing && haskey(sol_model,"recycling_fraction")
     fuel_exhaust=nothing
     mixture_state=nothing
     neutron_flight=nothing
@@ -361,11 +414,12 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         ne=ni=parameter("background_density","1/m^3",density;shape="cells")
         initial_ni=initial_ne=density
     else
-        ash=fuel["initial_ash_density_fraction"]
+        ash=thermal_profile===nothing ? fuel["initial_ash_density_fraction"] : thermal_profile["ash_fraction"]
+        all(>(0),0.5 .- ash .- displaced_charge/2) || throw(ArgumentError("nonpositive initial D-T fraction"))
         initial_ne=density
-        initial_ni=density.*(1-ash-displaced_charge)
-        d=store("deuterium",density.*(0.5-ash-displaced_charge/2);species=(2.0,1.0),rate_scale=1e19)
-        t=store("tritium",density.*(0.5-ash-displaced_charge/2);species=(3.0,1.0),rate_scale=1e19)
+        initial_ni=density.*(1 .- ash .- displaced_charge)
+        d=store("deuterium",density.*(0.5 .- ash .- displaced_charge/2);species=(2.0,1.0),rate_scale=1e19)
+        t=store("tritium",density.*(0.5 .- ash .- displaced_charge/2);species=(3.0,1.0),rate_scale=1e19)
         helium=density.*ash
         # Scale an empty inventory for the solver without injecting any ash.
         helium_scale=iszero(ash) ? 1e12 : maximum(helium)
@@ -411,6 +465,7 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
                 supply[.!opened].=fuel["particles_per_species_s"].*fuel_shape[.!opened]./
                     dot(v[.!opened],fuel_shape[.!opened])
                 port=boundary("closed_fuel_exhaust","loss";category="material",exchange="material")
+                coupled_radial && delete!(uses,port) # enthalpy leaves via the SOL power ports
                 for (id,ref) in (("deuterium",d),("tritium",t))
                     stream=compute(id*"_closed_exhaust",["n"=>ref,"f"=>mask],
                         "out"=>benchmark_node("multiply","1/(m^3 s)","cells","\$n","\$f"))
@@ -435,8 +490,130 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         end
         feed=parameter("cold_fuel_rate","1/(m^3 s)",supply.*(1-displaced_charge);shape="cells")
         bid=boundary("cold_fuel_in","input";category="material",exchange="material")
-        process("cold_fuel_in_port","external_boundary",[("deuterium",1.0,"1"),("tritium",1.0,"1")],["r"=>feed],
+        # Meter a fixed total atom throughput in two-atom units. The cold
+        # inlet composition is independent of both plasma and gas valve.
+        fraction=get(fuel,"cold_inlet_deuterium_fraction",0.5)
+        fraction isa Real && !(fraction isa Bool) && 0<fraction<1 ||
+            throw(ArgumentError("invalid cold inlet D atom fraction"))
+        process("cold_fuel_in_port","external_boundary",[("deuterium",2.0*fraction,"1"),("tritium",2.0*(1-fraction),"1")],["r"=>feed],
             "out"=>benchmark_node("scale","1/(m^3 s)","cells","\$r");boundary_id=bid)
+        gas=get(fuel,"external_SOL_neutral_particles_s",nothing)
+        source=get(fuel,"external_SOL_neutral_source",nothing)
+        source===nothing || gas!==nothing || throw(ArgumentError("neutral source requires an explicit gas flow"))
+        if gas!==nothing
+            gas isa Real && !(gas isa Bool) && isfinite(gas) && gas>=0 || throw(ArgumentError("invalid external SOL neutral supply"))
+            if source===nothing
+                iszero(gas) || throw(ArgumentError("positive external SOL neutral supply requires a neutral inventory, ionization and enthalpy balance in the shell model"))
+                off=parameter("external_SOL_neutral_pairs_rate","1/(m^3 s)",zeros(n);shape="cells")
+            else
+                source isa AbstractDict && valid_atomic_source(source) &&
+                    config["transport"]["bulk"]=="gas_dynamic" && g["metric"]=="cylindrical" &&
+                    !haskey(config,"radial_dynamics") && fixed_cycle===nothing ||
+                    throw(ArgumentError("atomic gas needs a fixed open cylindrical D/T shell and a finite single-pass source"))
+                valid(x)=x isa Real && !(x isa Bool) && isfinite(x) && x>0
+                valid(get(source,"initial_pairs",nothing)) && valid(get(fuel,"inlet_temperature_K",nothing)) ||
+                    throw(ArgumentError("atomic gas requires a positive D/T pair inventory and explicit inlet temperature"))
+                for key in ("startup","shutdown")
+                    haskey(source,key*"_s")==haskey(source,key*"_ramp_s") ||
+                        throw(ArgumentError("incomplete gas valve timing"))
+                    haskey(source,key*"_s") || continue
+                    valve_time=source[key*"_s"]
+                    valve_time isa Real && !(valve_time isa Bool) && isfinite(valve_time) && valve_time>=0 && valid(source[key*"_ramp_s"]) ||
+                        throw(ArgumentError("invalid gas valve timing"))
+                end
+                rates=zeros(n)
+                rates[end]=gas/(2last(v))
+                off=driver_profile("external_SOL_neutral_pairs_rate",rates,source;units="1/(m^3 s)")
+                # External reservoir, one D and one T per pair. Its exact
+                # depletion is the time integral of this piecewise linear valve.
+                exposure=get(source,"shutdown_s",run["duration_s"])-get(source,"startup_s",0.)-
+                    (get(source,"startup_ramp_s",0.)+get(source,"shutdown_ramp_s",0.))/2
+                gas*exposure/2<=source["initial_pairs"] || throw(DomainError(gas,"atomic gas reservoir is exhausted"))
+            end
+            gas_port=boundary("external_SOL_neutral_in","input";category="material",exchange="material")
+            finite=source!==nothing && source["model"]=="finite_neutral_inventory"
+            admitted_rate=off
+            recipients=finite ? ("mobile_D","mobile_T") : ("deuterium","tritium")
+            if finite
+                # Resolve both isotopes before summing. Only charge cancels
+                # identically under unlike-isotope exchange.
+                c=source["contract"]
+                for key in ("electron_eV","density_m3")
+                    bounds=get(c,key,nothing)
+                    bounds isa AbstractVector && length(bounds)==2 && all(valid,bounds) &&
+                        first(bounds)<=last(bounds) || throw(ArgumentError("invalid atomic gas domain: "*key))
+                end
+                Tmin,Tmax=c["electron_eV"].*(BENCHMARK_EV/BENCHMARK_KB)
+                nmin,nmax=c["density_m3"]
+                # Couple to the accepted electronic state, including the
+                # post-valve tail. The mobile inventory has no radial link.
+                ion=compute("neutral_ion_frequency",["T"=>"process:electron_temperature","n"=>ne,
+                        "Tmin"=>parameter("neutral_ion_Tmin","K",Tmin),
+                        "Tmax"=>parameter("neutral_ion_Tmax","K",Tmax),
+                        "nmin"=>parameter("neutral_ion_nmin","1/m^3",nmin),
+                        "nmax"=>parameter("neutral_ion_nmax","1/m^3",nmax)],
+                    "out"=>benchmark_node("shell_neutral_ion_frequency","1/s","scalar",
+                        "\$T","\$n","\$Tmin","\$Tmax","\$nmin","\$nmax"))
+                loss=Dict(k=>parameter("neutral_"*k,"1/s",c[k*"_s_inv"]) for k in ("wall","return","pump","escape"))
+                for (label,mass) in (("D",2.),("T",3.)), pool in ("mobile_","fast_neutral_","wall_")
+                    scale=max(last(rates)*run["duration_s"],1.)
+                    store(pool*label,zeros(n);species=(mass,1.),nonnegative=true,scale,
+                        rate_scale=max(last(rates),1.))
+                end
+            end
+            process("external_SOL_neutral_in_port","external_boundary",[(id,1.0,"1") for id in recipients],["r"=>off],
+                "out"=>benchmark_node("scale","1/(m^3 s)","cells","\$r");boundary_id=gas_port)
+            if finite
+                # Direct ionization of either mobile population creates an
+                # ion. A CX event instead swaps a cold atom and an ion.
+                labels=(("D","deuterium",2.014),("T","tritium",3.016))
+                for (label,target,mass) in labels
+                    mobile="mobile_"*label
+                    fast="fast_neutral_"*label
+                    wall="wall_"*label
+                    for (key,from,to,k) in (("ionization",mobile,target,ion),("wall",mobile,wall,loss["wall"]),
+                            ("return",wall,mobile,loss["return"]),("pump",mobile,nothing,loss["pump"]),
+                            ("escape",mobile,nothing,loss["escape"]),("fast_ionization",fast,target,ion),
+                            ("fast_wall",fast,wall,loss["wall"]),("fast_pump",fast,nothing,loss["pump"]),
+                            ("fast_escape",fast,nothing,loss["escape"]))
+                        id="neutral_"*key*"_"*label
+                        rate=compute(id*"_rate",["n"=>"store:"*from,"k"=>k],
+                            "out"=>benchmark_node("multiply","1/(m^3 s)","cells","\$n","\$k"))
+                        if to===nothing
+                            bid=boundary(id*"_out","loss";category="material",exchange="material")
+                            process(id,"external_boundary",[(from,-1.,"1")],["r"=>rate],
+                                "out"=>benchmark_node("scale","1/(m^3 s)","cells","\$r");boundary_id=bid)
+                        else
+                            process(id,"internal_exchange",[(from,-1.,"1"),(to,1.,"1")],["r"=>rate],
+                                "out"=>benchmark_node("scale","1/(m^3 s)","cells","\$r"))
+                        end
+                    end
+                    freq=compute("neutral_cx_frequency_"*label,["T"=>"process:ion_temperature","n"=>"store:"*target,
+                            "mass"=>parameter("neutral_cx_mass_u_"*label,"1",mass)],
+                        "out"=>benchmark_node("shell_neutral_cx_frequency","1/s","scalar","\$T","\$n","\$mass"))
+                    for (cold,recipient,_) in labels
+                        id="neutral_cx_"*cold*"_"*label
+                        rate=compute(id*"_rate",["n"=>"store:mobile_"*cold,"k"=>freq],
+                            "out"=>benchmark_node("multiply","1/(m^3 s)","cells","\$n","\$k"))
+                        moves=[("mobile_"*cold,-1.,"1"),(fast,1.,"1")]
+                        if cold!=label
+                            push!(moves,(target,-1.,"1"),(recipient,1.,"1"))
+                        end
+                        process(id,"internal_exchange",moves,["r"=>rate],
+                            "out"=>benchmark_node("scale","1/(m^3 s)","cells","\$r"))
+                    end
+                end
+                # Ionization work is specified per pair, but CX makes the
+                # individual atomic ionization rates unequal.
+                off=compute("neutral_ionized_pairs",["d"=>"process:neutral_ionization_D_rate",
+                        "t"=>"process:neutral_ionization_T_rate","f"=>"process:neutral_fast_ionization_D_rate",
+                        "g"=>"process:neutral_fast_ionization_T_rate"],
+                    "cold"=>benchmark_node("add","1/(m^3 s)","cells","\$d","\$t"),
+                    "fast"=>benchmark_node("add","1/(m^3 s)","cells","\$f","\$g"),
+                    "atoms"=>benchmark_node("add","1/(m^3 s)","cells","cold","fast"),
+                    "out"=>benchmark_node("scale","1/(m^3 s)","cells","atoms";factor=0.5))
+            end
+        end
     end
     line_weights=parameter("line_measure_weights","1",volume .*diff(edges)./(radius.*v);shape="cells")
     line_field=compute("chord_weighted_density",["n"=>ne,"w"=>line_weights],
@@ -461,6 +638,11 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         for energy in (initial_electron_energy,initial_ion_energy)
             energy[core].=dot(closed_volumes,energy[core]).*shape
         end
+    elseif startup_moments!==nothing && g["metric"]=="toroidal" && all(core) && fuel!==nothing && mixture===nothing
+        # The pressure-equivalent ion temperature uses n_i/n_e, not n_i.
+        # Preserve the factors before multiplying by n_e and splitting ion stores.
+        startup_moments[]=(;ne=copy(initial_ne),ni_over_ne=1 .- ash .- displaced_charge,
+            electron_K=copy(te),ion_K=copy(ti))
     end
     ue=store("electron_energy",initial_electron_energy)
     ui=store("ion_energy",initial_ion_energy)
@@ -484,7 +666,66 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         feed_heat=compute("fuel_inlet_ion_enthalpy",["r"=>feed,"h"=>inlet_energy],
             "out"=>benchmark_node("multiply","W/m^3","cells","\$r","\$h"))
         power_port("fuel_inlet_enthalpy","ion_energy",feed_heat,"input";port="cold_fuel_in")
+        if gas!==nothing
+            # The valve meters admitted pairs. For a delayed source the
+            # plasma receives only the ionized fraction. Carry inlet enthalpy
+            # with mobile and wall atoms until ionization, pumping or escape.
+            gas_heat=compute("external_SOL_neutral_enthalpy",["r"=>admitted_rate,"h"=>inlet_energy],
+                "out"=>benchmark_node("multiply","W/m^3","cells","\$r","\$h"))
+            if finite
+                tank="neutral_enthalpy"
+                rate_scale=max(last(rates),1.)*5BENCHMARK_KB*fuel_temperature
+                store(tank,zeros(n);nonnegative=true,scale=rate_scale*run["duration_s"],rate_scale)
+                power_port("external_SOL_neutral_heat",tank,gas_heat,"input";port=gas_port)
+                excess="neutral_fast_excess"
+                # This state carries the kinetic energy of ion donors above
+                # the incoming enthalpy, not the cold enthalpy a second time.
+                # Use the same incoming pair flux as for the two fast particle
+                # stores and the edge donor energy at the installed initial state.
+                donor_energy=1.5BENCHMARK_KB*last(ti)
+                cold_energy=2.5BENCHMARK_KB*fuel_temperature
+                hot_rate=2max(last(rates),1.)*abs(donor_energy-cold_energy)
+                hot_rate>0 || (hot_rate=rate_scale)
+                store(excess,zeros(n);nonnegative=true,scale=hot_rate*run["duration_s"],rate_scale=hot_rate)
+                for cold in ("D","T"), donor in ("D","T")
+                    id="neutral_cx_"*cold*"_"*donor
+                    rate=compute(id*"_excess",["r"=>"process:"*id*"_rate","T"=>ti_ref,"kb"=>kb,"h"=>inlet_energy],
+                        "given"=>benchmark_node("multiply","J","cells","\$T","\$kb"),
+                        "taken"=>benchmark_node("scale","J","scalar","\$h";factor=0.5),
+                        "work"=>benchmark_node("subtract","J","cells","given","taken"),
+                        "out"=>benchmark_node("multiply","W/m^3","cells","work","\$r"))
+                    exchange(id*"_work","ion_energy",excess,rate)
+                end
+                for (path,k) in (("ionization",ion),("pump",loss["pump"]),("wall",loss["wall"]),("escape",loss["escape"]))
+                    id="neutral_fast_excess_"*path
+                    rate=compute(id*"_rate",["u"=>"store:"*excess,"k"=>k],
+                        "out"=>benchmark_node("multiply","W/m^3","cells","\$u","\$k"))
+                    if path=="ionization"
+                        exchange(id,excess,"ion_energy",rate)
+                    else
+                        power_port(id,excess,rate,"loss";confinement_loss=false)
+                    end
+                end
+                for label in ("D","T"), path in ("ionization","pump","escape","fast_ionization","fast_pump","fast_escape")
+                    id="neutral_"*path*"_"*label
+                    heat=compute(id*"_enthalpy_rate",["r"=>"process:"*id*"_rate","h"=>inlet_energy],
+                        "out"=>benchmark_node("multiply","W/m^3","cells","\$r","\$h";factor=0.5))
+                    if path in ("ionization","fast_ionization")
+                        exchange(id*"_enthalpy",tank,"ion_energy",heat)
+                    else
+                        power_port(id*"_enthalpy",tank,heat,"loss";port=id*"_out",confinement_loss=false)
+                    end
+                end
+            else
+                power_port("external_SOL_neutral_heat","ion_energy",gas_heat,"input";port=gas_port)
+            end
+        end
         ionization_energy=parameter("two_fuel_ionization_energy","J",2*13.5984BENCHMARK_EV)
+        if source!==nothing
+            gas_cost=compute("external_SOL_ionization_power",["r"=>off,"E"=>ionization_energy],
+                "out"=>benchmark_node("multiply","W/m^3","cells","\$r","\$E"))
+            power_port("external_SOL_ionization","electron_energy",gas_cost,"loss";confinement_loss=false)
+        end
         ionization=compute("fuel_ionization_power",["r"=>feed,"E"=>ionization_energy],
             "out"=>benchmark_node("multiply","W/m^3","cells","\$r","\$E"))
         power_port("fuel_ionization","electron_energy",ionization,"loss";confinement_loss=false)
@@ -498,7 +739,7 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
                 advective=compute(id*"_fuel_enthalpy",["r"=>fuel_exhaust,"T"=>temp,"h"=>enthalpy_factor],
                     "enthalpy"=>benchmark_node("multiply","J","cells","\$T","\$h"),
                     "out"=>benchmark_node("multiply","W/m^3","cells","enthalpy","\$r"))
-                power_port(id*"_fuel_thermal_escape",id*"_energy",advective,"loss";port="closed_fuel_exhaust")
+                coupled_radial || power_port(id*"_fuel_thermal_escape",id*"_energy",advective,"loss";port="closed_fuel_exhaust")
             end
         end
     end
@@ -511,13 +752,13 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     collision=["te"=>te_ref,"ti"=>ti_ref,"ne"=>ne,"ni"=>ni,"mi"=>mi,"zi"=>principal_charge]
     zeff=if mixture_state!==nothing
         compute("dynamic_effective_charge",["base"=>mixture_state.ionic_charge_square,"ne"=>ne],
-            "impurities"=>benchmark_node("scale","1/m^3","cells","\$ne";factor=sol_charge^2*core_seed+trace_charge^2*trace_number),
+            "impurities"=>benchmark_node("scale","1/m^3","cells","\$ne";factor=sol_charge2*core_seed+trace_charge^2*trace_number),
             "total"=>benchmark_node("add","1/m^3","cells","\$base","impurities"),
             "out"=>benchmark_node("divide","1","cells","total","\$ne"))
     elseif fuel===nothing
         parameter("radiation_zeff","1",p["free_free_zeff"])
     else
-        charge_square=sol_charge^2*core_seed+trace_charge^2*trace_number
+        charge_square=sol_charge2*core_seed+trace_charge^2*trace_number
         compute("dynamic_effective_charge",["d"=>d,"t"=>t,"h"=>he,"ne"=>ne],
             "fuel"=>benchmark_node("add","1/m^3","cells","\$d","\$t"),
             "ash"=>benchmark_node("scale","1/m^3","cells","\$h";factor=4.0),
@@ -746,6 +987,13 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
                     "R"=>"parameter:outer_metric","edge"=>"parameter:edge_temperature"],
                 "out"=>benchmark_node("shell_outer_loss","W/m^3","cells","\$k","\$T","\$v","\$R","\$edge"))
             (sol_model===nothing || open_sol) && power_port(id*"_radial_loss",inventory,rate,"loss";recovery="first_wall")
+            # Carry each species' advected and conducted power together.
+            # Keep the shell localization of each sink, even though the
+            # field-line solve uses the volume integral at the separatrix.
+            if coupled_radial
+                fuel_exhaust===nothing && throw(ArgumentError("missing closed fuel residence flow"))
+                rate=sum_cell_powers(id*"_radial_exhaust",[rate,"process:"*id*"_fuel_enthalpy"])
+            end
             push!(radial_outflows,rate)
         end
     end
@@ -791,12 +1039,42 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     finish_region(open_sol ? "open_field_exhaust" : "core_exhaust",
         "Typed conducted and advected exhaust with explicit end services",exhaust_region)
     collector_region=region_start()
+    anchor=get(g,"expander_hydrogen",nothing)
+    if anchor!==nothing
+        coil!==nothing && !isempty(coil.ratios) && coil.flute_bounds!==nothing &&
+            radial_volume_ratio===nothing && fixed_cycle===nothing && plant!==nothing ||
+            throw(ArgumentError("expander requires fixed resolved open coils and plant accounting"))
+        # Separate neutral H feed and spent stream, never drawn from D/T.
+        region="expander_service"
+        push!(sem["regions"],Dict("id"=>region,"geometry_kind"=>"shells","owner"=>"hydrogen plasma source"))
+        store("expander_atoms",zeros(n);species=(1.,0.),region,nonnegative=true,scale=anchor["particles_s"]/sum(v))
+        store("expander_energy",zeros(n);region,nonnegative=true,scale=anchor["electric_W"]/sum(v))
+        flow=parameter("expander_feed","1/(m^3 s)",fill(anchor["particles_s"]/sum(v),n);shape="cells")
+        for (id,use,sgn) in (("anchor_supply","input",1.),("anchor_exhaust","loss",-1.))
+            port=boundary(id,use;category="material",exchange="material")
+            delete!(uses,port)
+            process(id*"_port","external_boundary",[("expander_atoms",sgn,"1")],["r"=>flow],
+                "out"=>benchmark_node("scale","1/(m^3 s)","cells","\$r");boundary_id=port)
+        end
+        power=parameter("anchor_electrical_density","W/m^3",fill(anchor["electric_W"]/sum(v),n);shape="cells")
+        power_port("anchor_drive","expander_energy",power,"input";
+            port=boundary("anchor_drive","input";category="electric"))
+        power_port("anchor_rejection","expander_energy",power,"loss";confinement_loss=false)
+    end
     if sol_power===nothing && !isempty(radial_outflows) && haskey(config,"target")
         sol_power=integrate("target_radial_power",sum_cell_powers("outer_radial_power",radial_outflows),"W")
     end
+    core_flow=if sol_model!==nothing && haskey(sol_model,"recycling_fraction")
+        (open_sol || coupled_radial) && has_fuel && haskey(sol_model,"atomic_hydrogen") &&
+            iszero(get(fuel,"external_SOL_neutral_particles_s",0.0)) ||
+            throw(ArgumentError("recycled SOL requires D/T end ports and no external gas"))
+        dt=coupled_radial ? fuel_exhaust : compute("sol_fuel_end_particles",["d"=>"process:deuterium_end_particles","t"=>"process:tritium_end_particles"],
+            "out"=>benchmark_node("add","1/(m^3 s)","cells","\$d","\$t"))
+        integrate("sol_core_particles",dt,"1/s")
+    end
     sol_geometry=sol_model===nothing ? nothing : bind_two_zone_exhaust!(g,geometry,config["target"],sol_model,
         physical_ne,mi,field,sol_power,something(axial_losses,radial_outflows),parameter,compute,power_port,boundary,obs;
-        coil,open_sol,bulk,traced,radial_volume_ratio)
+        coil,open_sol,bulk,traced,radial_volume_ratio,core_flow)
     finish_region("sol_and_collector","Target footprint, sonic sheath and target/radiated heat split",collector_region)
     bind_shell_plant_observations!(config,scenario,geometry,magnet,neutron_transport,blanket,
         fuel,has_fuel,plant,neutron_e,fuel===nothing ? nothing : he,ne,ue,ui,
@@ -877,25 +1155,44 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     q_profile=bind_toroidal_equilibrium!(g,geometry,pressure,field_axis,parameter,compute,obs;
         stiff=!isempty(transport_geometry),traced)
     bind_benchmark_observations!(config,parameter,obs,beta,line_density;coil,q_profile,field=field_axis)
+    if q_profile!==nothing && traced===nothing && haskey(g,"curve_coils") && get(g,"plasma_current_A",0)>0
+        observations["q95"]["trace_pitch_interval"]=true
+        observations["q95"]["basis"]="Prescribed-current 3D trace, shifted-surface and half-period launch spread with conditional crossing-grid remainder"
+    end
     use_coil=coil!==nothing && !isempty(coil.ratios)
     if use_coil || haskey(g,"paraxial_open_line")
         line=get(g,"paraxial_open_line",nothing)
-        # Projection of a symmetric/isotropic midplane pressure along the
-        # declared open line. The segment factors include both pressures.
+        # Each weight includes both parallel and perpendicular pressure.
         weight=use_coil ? coil.curvature : 2flute_curvature_integral(line["path_m"],line["field_T"],
             line["curvature_per_m"],line["effective_pressure_ratio"],line["midplane_radius_m"])
         open=use_coil ? coil.ratios .> 0 : geometry.centers .>= get(g,"closed_radius_m",0.0)
         any(open) || throw(ArgumentError("open-line observation needs open shells"))
         normalized=Float64.(open)./sum(v[open])
-        weights=parameter("flute_curvature_weight","1/(m^4*T^2)",weight.*normalized;shape="cells")
-        flute=compute("flute_curvature_integral",["p"=>pressure,"w"=>weights,"V"=>"parameter:cell_volume"],
-            "weighted"=>benchmark_node("multiply","Pa/(m^4*T^2)","cells","\$p","\$w"),
-            "out"=>benchmark_node("cell_integral","Pa/(m*T^2)","scalar","weighted","\$V");
-            card_category="shell_open_interchange_curvature")
-        basis=use_coil ? "3D vacuum line curvature with constant isotropic midplane pressure along each end" :
-            line["basis"]*" "*line["source"]
+        function flute_integral(w,suffix)
+            weights=parameter("flute_curvature_weight"*suffix,"1/(m^4*T^2)",w.*normalized;shape="cells")
+            core=compute("flute_curvature_integral"*suffix,["p"=>pressure,"w"=>weights,"V"=>"parameter:cell_volume"],
+                "weighted"=>benchmark_node("multiply","Pa/(m^4*T^2)","cells","\$p","\$w"),
+                "out"=>benchmark_node("cell_integral","Pa/(m*T^2)","scalar","weighted","\$V");
+                card_category=isempty(suffix) && anchor===nothing ? "shell_open_interchange_curvature" : "")
+            anchor===nothing && return core
+            moments=coil.anchor_moments
+            profile=isempty(suffix) ? moments.value : suffix=="_lower" ? moments.lower : moments.upper
+            component=parameter("anchor_flute"*suffix,"Pa/(m*T^2)",dot(v.*normalized,profile))
+            compute("coupled_flute"*suffix,["core"=>core,"anchor"=>component],
+                "out"=>benchmark_node("add","Pa/(m*T^2)","scalar","\$core","\$anchor"))
+        end
+        flute=flute_integral(weight,"")
+        bounded=use_coil && coil.flute_bounds!==nothing && !haskey(config["transport"],"end_barrier_V") &&
+            !haskey(modules,"open_end_escape_frequency")
+        basis=!use_coil ? line["basis"]*" "*line["source"] : bounded ?
+            "Paraxial $end_closure pressure moments, Gaussian and flat sensitivity, 32/64/128 winding and line grids" :
+            "Vacuum projection only, axial pressure or field geometry unresolved"
         obs("flute_curvature_integral",flute,basis;unit="Pa/(m*T^2)",
             relative=use_coil ? nothing : Tuple(line["relative_model_error"]))
+        if bounded
+            observations["flute_curvature_integral"]["sample_envelope"]=[
+                flute_integral(coil.flute_bounds.lower,"_lower"),flute_integral(coil.flute_bounds.upper,"_upper")]
+        end
     end
     if get(g,"reversed_topology",false)
         wall=g["conserver_radius_m"]
@@ -927,12 +1224,24 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         radial_cycle=shell_cycle_contract(radial,run)
         push!(sem["regions"],Dict("id"=>"radial_liner","geometry_kind"=>"lumped","owner"=>"radial mechanical and magnetic components"))
         bind_shell_compression!(radial,g,geometry,field,ue,ui,scalar_store,parameter,compute,process,boundary,integrate,obs,energy_offsets;
-            recovery=get(modules,"pulsed_magnetic_energy",nothing),module_limit)
+            recovery=get(modules,"pulsed_magnetic_energy",nothing),module_limit,step_s=run["step_s"])
         finish_region("radial_compression","Liner work, magnetic co-energy, driver consumption and damping heat",pulse_region)
     end
     absent=Dict(k=>"No $k exchange crosses the represented plasma energy boundary" for k in
         setdiff(["heat","material","electric","mechanical"],collect(values(categories))))
     model_gaps=config["case"]["model_gaps"]
+    if haskey(get(config,"dt_fuel",Dict()),"external_SOL_neutral_source")
+        gap=config["dt_fuel"]["external_SOL_neutral_source"]["model"]=="finite_neutral_inventory" ?
+            "The neutral exchange law assumes cold atomic targets and mean ion speed. Fast neutral collisions, isotope scaling and wall coefficients lack calibration." :
+            "Outer-shell neutral conversion is prescribed. Independent ionization and escape bounds are missing."
+        model_gaps=union(model_gaps,[gap])
+    end
+    if haskey(get(config,"beam",Dict()),"kinetic_capture")
+        gap=config["beam"]["kinetic_capture"]=="ray_attenuated_beam" ?
+            "The reduced shell uses the steady chord projection. Only the resolved kinetic trajectory tracks flight delay and component spectra." :
+            "Beam capture and isotropization are prescribed. Independent transmission, pitch and stopping validation is missing."
+        model_gaps=union(model_gaps,[gap])
+    end
     if traced!==nothing && traced.connection!==nothing && traced.connection.area_error!==nothing
         model_gaps=union(model_gaps,[NATIVE_VACUUM_SOL_GAP])
     end
@@ -946,6 +1255,12 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         "system_energy_contract"=>Dict("complete_boundary"=>true,"scope"=>"explicit kinetic energy ports only",
             "release_processes"=>releases,"inventory_owners"=>energy_owners,
             "required_contributions"=>energy_terms,"required_contributions_basis"=>"All declared state and boundary contributions"))
+    dynamics=get(config,"radial_dynamics",Dict())
+    linked=get(get(dynamics,"coaxial_circuit",Dict()),"work_scheme",nothing)=="discrete_gradient"
+    if linked || get(dynamics,"axial_work_scheme",nothing)=="discrete_gradient"
+        clock=linked ? "radial_elapsed_step" : "radial_displacement_step"
+        task["numerical_step_inputs"]=Dict(clock=>"x2")
+    end
     if radial=="classical_shear"
         task["process_model_gaps"]=Dict("shell_shear_suppressed_diffusivity"=>Dict(
             "missing_physics"=>"The analytic shear closure does not measure kinetic heat transport on the operating profiles.",
@@ -973,7 +1288,7 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     drive_design=[row["id"] for row in parameters if any(prefix->startswith(row["id"],prefix),
         ("beam_incident_profile","rf_heating_profile","end_rf_heating_profile","external_toroidal_current_density",
          "current_drive_density_scale","current_drive_deposition_shape","externally_driven_current_fraction",
-         "bootstrap_","cold_fuel_rate","two_neutral_fuel_enthalpy","mixture_fuel_rate","mixture_neutral_enthalpy"))]
+         "bootstrap_","cold_fuel_rate","external_SOL_neutral_pairs_rate","two_neutral_fuel_enthalpy","mixture_fuel_rate","mixture_neutral_enthalpy"))]
     drive_services=[row["id"] for row in parameters if row["id"] in
         ("cell_volume","volume","current_drive_reference_density","line_measure_weights","heat_capacity_per_particle","ion_mass")]
     if !isempty(material_stores)
@@ -998,7 +1313,9 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
         task["fusion_q"]["target_basis"]="Scientific break-even at the delivered plasma heating meter"
         task["scope"]="Closed-operation fusion concept plant"
         task["energy_boundary"]=config["concept_boundary"]
-        task["fusion_q"]["initial_resource_basis"]="Solved stationary inventories supplied by the declared active fuel and heating ports"
+        task["fusion_q"]["initial_resource_basis"]=finite_drive_window(config) ?
+            "Declared initial inventories and time-integrated active fuel and heating ports" :
+            "Solved stationary inventories supplied by the declared active fuel and heating ports"
         task["system_energy_contract"]["scope"]="Metered kinetic flows, electric auxiliaries and declared conversions"
         task["require_step_balance"]=true
         bind_shell_plant!(task,plant,plasma_drives,categories,uses,processes,releases)
@@ -1006,11 +1323,18 @@ function plasma_shell_input(config, scenario; benchmark_exhaust=nothing, geometr
     if neutron_transport!==nothing
         task["physical_constraint_models"]=Dict("neutron_wall_load"=>"volumetric_neutron_wall_load")
     end
+    if fixed_cycle!==nothing
+        task["cycle_evaluation"]=fixed_cycle
+        task["cycle_required"]=true
+    end
     if radial_cycle!==nothing
         task["cycle_evaluation"]=radial_cycle
         task["cycle_required"]=true
         task["missing_physics"]=[task["missing_physics"];
             "Liner inertia, evolving mirror ratios and target incidence, non-gyro-Bohm moving-volume transport, resolved magnetic diffusion and instability remain outside the homologous radial model."]
+        if haskey(radial_dynamics,"winding_sheet")
+            push!(task["missing_physics"],"Small-displacement winding response uses frozen sheet inductance and resistance, a common fixed current terminal and linearized linkage. Material and converter uncertainties unresolved.")
+        end
         if haskey(task,"fusion_q")
             q=task["fusion_q"]
             meter=shell_radial_meter_parameters(parameters)

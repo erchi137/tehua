@@ -201,7 +201,9 @@ end
 
 bridge_poincare_sections(steps) = (1, 1+steps÷4, 1+steps÷2, 1+3steps÷4)
 
-function bridge_poincare_visits(field, axis, origins, label, clearance)
+function bridge_poincare_visits(field, axis, origins, label, clearance;
+        turns_per_epoch::Int=L5_CONTOUR_TURNS_PER_EPOCH)
+    turns_per_epoch>0 || throw(ArgumentError("Poincaré epochs need positive turn counts"))
     steps = length(axis)
     h = 2π/steps
     sections = bridge_poincare_sections(steps)
@@ -211,7 +213,7 @@ function bridge_poincare_visits(field, axis, origins, label, clearance)
     # Rotating the launch on a circle can change its magnetic surface.
     point = (R+label, Z)
     minimum_clearance = Inf
-    for epoch in 1:2, _ in 1:L5_CONTOUR_TURNS_PER_EPOCH, index in 1:steps
+    for epoch in 1:2, _ in 1:turns_per_epoch, index in 1:steps
         φ = (index-1)*h
         margin = clearance(point, φ)
         isfinite(margin) && margin > 0 ||
@@ -661,7 +663,8 @@ function engineering_audit(windings, region; reference=default_bridge_reference(
                 "stress_Pa" => magnet.loads.max_stress, "hoop_stress_Pa" => magnet.loads.max_hoop,
                 "operating_current_density_A_m2" => magnet.current_density,
                 "critical_current_rating_A_m2" => magnet.critical_current_rating,
-                "cold_static_W" => magnet.cold_static_W, "refrigeration_ratio" => magnet.refrigeration_ratio)
+                "cold_static_W" => magnet.cold_static_W, "lead_electric_W" => get(magnet,:lead_electric_W,0.),
+                "refrigeration_ratio" => magnet.refrigeration_ratio)
             if haskey(obs, "winding_quench_hotspot_index")
                 row["magnet"]["quench_hotspot_index"] = obs["winding_quench_hotspot_index"].nominal
                 row["magnet"]["dump_time_s"] = obs["winding_dump_time"].nominal

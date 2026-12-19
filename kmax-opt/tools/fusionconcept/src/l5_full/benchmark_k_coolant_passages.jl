@@ -131,7 +131,12 @@ function benchmark_k_coolant_paths(warm,passages)
             throw(ArgumentError("coolant outlet gauge pressure must be finite and nonnegative"))
         ref=[Float64(a==normal) for a in 1:3]
         parameters=merge(p.parameters,(;section_reference=ref))
-        channel=(;path_m=path,x_edges=x,y_edges=y,fluid_mask=trues(size(columns)),parameters)
+        # Resolve each transverse hydraulic direction locally. Internal
+        # hydraulic faces must not cut remote steel elements. Integrate
+        # all subcolumn mass rates back onto the owning thermal column.
+        hydraulic_edges(e)=length(e)>2 ? e : [first(e),sum(e)/2,last(e)]
+        hx=hydraulic_edges(x);hy=hydraulic_edges(y)
+        channel=(;path_m=path,x_edges=hx,y_edges=hy,fluid_mask=trues(length(hx)-1,length(hy)-1),parameters)
         primary_loop=get(p,:primary_loop,p.name)
         primary_loop isa AbstractString && !isempty(primary_loop) || throw(ArgumentError("coolant passage needs a primary loop identity"))
         (;channel,columns,areas=diff(x)*transpose(diff(y)),p.inlet_K,p.heat_capacity_J_kg_K,
@@ -170,6 +175,9 @@ function benchmark_k_size_laminar_supply_pipe(pipe,passages)
 end
 
 function benchmark_k_pipe_loss(pipe, volume_flow_m3_s, fluid)
+    isfinite(volume_flow_m3_s) && volume_flow_m3_s>0 &&
+        isfinite(fluid.electrical_conductivity_S_m) && fluid.electrical_conductivity_S_m>=0 ||
+        throw(ArgumentError("external pipes require forward flow and nonnegative conductivity"))
     count=pipe.parallel_pipes
     count isa Integer && !(count isa Bool) && count>0 ||
         throw(ArgumentError("supply and return need a physical number of parallel pipes"))
@@ -211,6 +219,10 @@ function benchmark_k_external_coolant_loops(paths,hydraulics,cards)
     length(paths)==length(hydraulics)>0 || throw(DimensionMismatch("one MHD result required for each coolant passage"))
     names=sort!(unique(p.primary_loop for p in paths))
     Set(names)==Set(keys(cards)) || throw(ArgumentError("each warm primary loop needs one supply and return card"))
+    regions=[p.region for p in paths if hasproperty(p,:region)]
+    allunique(regions) || throw(ArgumentError("duplicate coolant passage region"))
+    all(p->isfinite(p.outlet_gauge_pressure_Pa) && p.outlet_gauge_pressure_Pa>=0,paths) ||
+        throw(ArgumentError("invalid receiver gauge pressure"))
     upper_return_drop_Pa=Dict{String,Float64}()
     loops=map(names) do name
         indices=findall(p->p.primary_loop==name,paths)
@@ -254,6 +266,11 @@ return paths belong to the separate plant hydraulic boundary.
 """
 function benchmark_k_coolant_connections(paths,hydraulics;upper_return_drop_Pa=Dict{String,Float64}())
     length(paths)==length(hydraulics)>0 || throw(DimensionMismatch("one MHD result required for each coolant passage"))
+    if !isempty(upper_return_drop_Pa)
+        Set(keys(upper_return_drop_Pa))==Set(p.primary_loop for p in paths) &&
+            all(x->isfinite(x)&&x>=0,values(upper_return_drop_Pa)) ||
+            throw(ArgumentError("return pressure envelope must cover every primary loop"))
+    end
     flows=Tuple[];inlets=Tuple[];outlets=Tuple[];streams=NamedTuple[]
     fluid_pressure=Dict{Int,Float64}()
     groups=Dict{String,Int}()
@@ -261,9 +278,14 @@ function benchmark_k_coolant_connections(paths,hydraulics;upper_return_drop_Pa=D
         segments=hydraulic.segments
         length(segments)==length(first(path.columns)) || throw(DimensionMismatch("hydraulic and thermal segment grids differ"))
         velocity=sum(s.length_m*s.result.velocity_m_s for s in segments)/sum(s.length_m for s in segments)
-        size(velocity)==size(path.columns) && all(u->isfinite(u)&&u>0,velocity) ||
+        size(velocity)==size(path.channel.fluid_mask) && all(u->isfinite(u)&&u>0,velocity) ||
             throw(DomainError(path.name,"thermal coolant connections require forward flow through every fluid cell"))
-        mass=path.channel.parameters.density_kg_m3 .* velocity .* path.areas
+        mass=zeros(size(path.columns))
+        hx=diff(path.channel.x_edges);hy=diff(path.channel.y_edges)
+        for I in CartesianIndices(velocity)
+            i,j=Tuple(I)
+            mass[min(i,end),min(j,end)]+=path.channel.parameters.density_kg_m3*velocity[I]*hx[i]*hy[j]
+        end
         isapprox(sum(mass),hydraulic.mass_flow_kg_s;rtol=1e-12,atol=0) ||
             throw(DomainError(path.name,"duct mass flow and thermal column mass flow differ"))
         drops=[s.result.pressure_gradient_Pa_m*s.length_m for s in segments]

@@ -274,6 +274,73 @@ function mapped_neutron_geometry_digest(g,surfaces,edges)
             for k in ("copper_fraction","superconducting_fraction","winding_pack_radius_m") if haskey(g["magnet_engineering"],k))))
 end
 
+# Reconstruct the admitted response from individual analog histories grouped by
+# source. A conserved total across coolants and breeder regions is insufficient.
+function neutron_origin_columns(data,mesh,n)
+    require(x)=x===true || throw(ArgumentError("inconsistent analog tritium provenance"))
+    number(x)=x isa Real && !(x isa Bool) && isfinite(x) && x>=0
+    index(x)=x isa Integer && !(x isa Bool) && x>=1
+    same(x,y)=number(x) && number(y) && isapprox(x,y;rtol=1e-12,atol=0)
+    require(mesh isa String && occursin(r"^[a-f0-9]{64}$",mesh))
+    require(data isa AbstractVector && !isempty(data))
+    ids=Dict{Int,Any}()
+    layout=nothing
+    for q in data
+        require(q isa AbstractDict && get(q,"geometry_sha256",nothing)==mesh &&
+            get(q,"order",nothing)==["lithium","other","unresolved"] &&
+            all(k->index(get(q,k,nothing)),("source_shell","source_group","histories")) &&
+            q["source_shell"]<=n && q["histories"]>=2 &&
+            all(k->number(get(q,k,nothing)) && q[k]>0,("source_rate_s","source_energy_eV")))
+        id=get(q,"seed",nothing)
+        require(id isa Integer && !(id isa Bool) && id>=0 && !haskey(ids,id))
+        ids[id]=q
+        rows=get(q,"rows",nothing)
+        require(rows isa AbstractVector && !isempty(rows))
+        h=q["histories"]
+        # The sum and sum of squares of integer scores have equal parity.
+        function moments(x,s)
+            require(number(x) && number(s))
+            a=x*h
+            b=(s^2*(h-1)+x^2)*h
+            require(isfinite(a) && isfinite(b) && abs(a-round(a))<=1e-11*max(1,a) &&
+                abs(b-round(b))<=1e-11*max(1,b) && round(a)<=round(b)<=round(a)^2 &&
+                isinteger((round(b)-round(a))/2))
+        end
+        labels=map(eachindex(rows)) do i
+            r=rows[i]
+            require(r isa AbstractDict && get(r,"region",0)==i &&
+                all(k->get(r,k,nothing) isa String && !isempty(r[k]),("name","material","role")))
+            errors=get(r,"standard_errors",nothing)
+            require(errors isa AbstractVector && length(errors)==3)
+            for (j,key) in enumerate(q["order"])
+                moments(get(r,key,nothing),errors[j])
+            end
+            (r["name"],r["material"],r["role"])
+        end
+        layout===nothing ? (layout=labels) : require(labels==layout)
+        for key in q["order"]
+            require(same(get(q,key,nothing),sum(r[key] for r in rows)))
+        end
+        selected=filter(r->r["role"]=="blanket",rows)
+        require(same(get(q,"blanket_lithium",nothing),sum((r["lithium"] for r in selected);init=0.)) &&
+            same(get(q,"outside_lithium",nothing),sum((r["lithium"] for r in rows if r["role"]!="blanket");init=0.)))
+        moments(q["blanket_lithium"],get(q,"blanket_standard_error",nothing))
+        length(selected)==1 && require(same(q["blanket_standard_error"],only(selected)["standard_errors"][1]))
+    end
+    columns=map(1:n) do shell
+        group=filter(q->q["source_shell"]==shell,data)
+        require(!isempty(group))
+        rate=sum(q["source_rate_s"] for q in group)
+        avg(k)=sum(q["source_rate_s"]*q[k] for q in group)/rate
+        (;rate,energy=avg("source_energy_eV"),fuel=avg("blanket_lithium"),outside=avg("outside_lithium"),
+            total=avg("lithium")+avg("other"),unresolved=avg("unresolved"),
+            error=sqrt(sum((q["source_rate_s"]*q["blanket_standard_error"])^2 for q in group))/rate)
+    end
+    (;ids,columns,layout)
+end
+
+neutron_origin_digest(data)=discovery_contract_digest(Dict("tritium_origins"=>data))
+
 """Audit signed, non-fusion reaction energy and particle yields of a mapped response.
 
 The evaluated-data hashes bind provenance; they do not replace nuclear-data
@@ -295,7 +362,7 @@ function mapped_neutron_reaction_evidence(row,n,birth_energy_eV)
     events=get(row,"nuclear_reactions",nothing)
     events isa AbstractVector && all(r->r isa AbstractDict,events) ||
         throw(ArgumentError("coupled neutron transport needs explicit nuclear reactions"))
-    energy=zeros(n);neutrons=ones(n);tritons=zeros(n);ids=Set{String}()
+    energy=zeros(n);neutrons=ones(n);tritons=zeros(n);lithium=zeros(n);unresolved=zeros(n);ids=Set{String}()
     lower=zeros(n);upper=zeros(n);aggregate_present=false;bounded_present=false
     for reaction in events
         id=get(reaction,"id",nothing);source=get(reaction,"source",nothing)
@@ -323,11 +390,11 @@ function mapped_neutron_reaction_evidence(row,n,birth_energy_eV)
         if bounded
             get(row,"aggregate_MT5_basis",nothing)==basis && endswith(id,"_MT5") && valid_nuclide(target) &&
                 50<=target["nucleon_number"]<=208 && products===nothing &&
-                qlimits==[-15e6,10e6] && 0<birth_energy_eV<=-first(qlimits) && q==sum(qlimits)/2 ||
+                qlimits==[-15e6,10e6] && all(x->0<x<=-first(qlimits),birth_energy_eV isa Real ? (birth_energy_eV,) : birth_energy_eV) && q==sum(qlimits)/2 ||
                 throw(ArgumentError("invalid bounded inclusive MT5 declaration"))
             # The reaction carries a mass-energy interval and the separately scored
             # analog neutron net. Its exclusive charged products remain unresolved.
-            bounded_present=true;aggregate_present=true
+            bounded_present=true;aggregate_present=true;unresolved .+= count
             energy.+=q.*count;lower.+=qlimits[1].*count;upper.+=qlimits[2].*count
             continue
         end
@@ -348,6 +415,7 @@ function mapped_neutron_reaction_evidence(row,n,birth_energy_eV)
             aggregate_present=true
         else
             neutrons .+= (multiplicity(1,0)-1) .* count
+            target["charge_number"]==3 && (lithium .+= multiplicity(3,1).*count)
         end
         tritons .+= (multiplicity(3,1)-(target["nucleon_number"]==3&&target["charge_number"]==1)) .* count
     end
@@ -363,12 +431,68 @@ function mapped_neutron_reaction_evidence(row,n,birth_energy_eV)
     tritium_defect=maximum(abs.(tritons.-tbr)./max.(1.0,abs.(tritons),tbr))
     all(x->isfinite(x)&&x<1e-12,(energy_defect,neutron_defect,tritium_defect)) ||
         throw(DomainError((energy_defect,neutron_defect,tritium_defect),"mapped nuclear reaction tallies do not close"))
+    admitted=if haskey(row,"breeding_observable")
+        row["breeding_observable"]=="blanket_lithium_tritons" ||
+            throw(ArgumentError("unsupported neutron breeding partition"))
+        fuel=vector("blanket_lithium_per_source")
+        outside=vector("outside_lithium_per_source")
+        all(isapprox.(fuel.+outside,lithium;rtol=1e-12,atol=0)) &&
+            all(fuel .<= tbr.+1e-12.*abs.(tbr)) ||
+            throw(ArgumentError("inconsistent lithium tritium reaction partition"))
+        sigma=vector("blanket_lithium_standard_error")
+        data=get(row,"tritium_origins",nothing)
+        trace=neutron_origin_columns(data,get(row,"transport_mesh_sha256",nothing),n)
+        energy=birth_energy_eV isa Real ? fill(birth_energy_eV,n) : birth_energy_eV
+        get(row,"tritium_origins_sha256",nothing)==neutron_origin_digest(data) &&
+            all(enumerate(trace.columns)) do (i,c)
+                all(isapprox(x,y;rtol=1e-12,atol=0) for (x,y) in ((c.fuel,fuel[i]),(c.outside,outside[i]),
+                    (c.total,tbr[i]),(c.unresolved,unresolved[i]),(c.error,sigma[i]),(c.energy,energy[i])))
+            end || throw(ArgumentError("mapped breeding columns disagree with analog histories"))
+        mult=get(row,"sampling_sigma_multiplier",nothing)
+        number(mult) && mult>0 || throw(ArgumentError("invalid sampling multiplier"))
+        span=maximum((mult*sigma[i]/fuel[i] for i in eachindex(fuel) if fuel[i]>0);init=0.)
+        bounds=get(row,"breeding_relative_error",nothing)
+        bounds isa AbstractVector && length(bounds)==2 && all(number,bounds) &&
+            first(bounds)<=-min(span,1.) && last(bounds)>=span ||
+            throw(ArgumentError("mapped uncertainty excludes blanket sampling error"))
+        fuel
+    else
+        any(k->haskey(row,k),("tritium_origins","tritium_origins_sha256","blanket_lithium_per_source",
+            "outside_lithium_per_source","blanket_lithium_standard_error")) &&
+            throw(ArgumentError("missing neutron breeding observable"))
+        tbr
+    end
     initial_mass_energy=vector("initial_nuclear_mass_energy_J")
     all(i->release[i]<=0 || initial_mass_energy[i]>0,1:n) ||
         throw(ArgumentError("positive nuclear mass release needs a finite declared mass-energy inventory"))
-    (;release_eV=release,initial_mass_energy_J=initial_mass_energy,
+    (;admitted_tritons=admitted,release_eV=release,initial_mass_energy_J=initial_mass_energy,
       energy_defect,neutron_defect,tritium_defect,channel_kind="non_fusion",
       aggregate_present,bounded_present,release_lower_eV=lower,release_upper_eV=upper)
+end
+
+"""Validate source columns independently of their rate-weighted mean."""
+function neutron_column_energies(row,source,n,mean_eV)
+    keys=("shell_neutron_energies_eV","shell_neutron_rates_s")
+    spatial(x)=x!==nothing && any(k->haskey(x,k),keys)
+    scalar=fill(Float64(mean_eV),n)
+    !spatial(row) && !spatial(source) && return scalar
+    source isa AbstractDict && spatial(source) && spatial(row) &&
+        _neutron_source_energy_matches(get(source,"mean_neutron_energy_eV",nothing),mean_eV) ||
+        throw(ArgumentError("missing independent shell source declaration"))
+    function vector(record,key)
+        v=get(record,key,nothing)
+        v isa AbstractVector && length(v)==n && all(x->finite_concept_value(x)&&x>0,v) ||
+            throw(ArgumentError("invalid shell neutron source column: "*key))
+        Float64.(v)
+    end
+    energies,rates=map(k->vector(source,k),keys)
+    total=get(source,"source_rate_s",nothing)
+    finite_concept_value(total) && total>0 && isapprox(sum(rates),total;rtol=1e-12,atol=0.) &&
+        _neutron_source_energy_matches(sum(energies.*rates)/total,mean_eV) &&
+        all(_neutron_source_energy_matches.(energies,vector(row,first(keys)))) &&
+        all(isapprox.(rates,vector(row,last(keys));rtol=1e-12,atol=0.)) ||
+        throw(ArgumentError("shell rates or energies disagree with the measured burn"))
+    energies
 end
 
 function mapped_shell_neutron_transport(g,geometry,magnet,surfaces,declaration;birth_energy_eV=BENCHMARK_DT_NEUTRON_EV)
@@ -391,6 +515,7 @@ function mapped_shell_neutron_transport(g,geometry,magnet,surfaces,declaration;b
             throw(ArgumentError("D-T burn-window source needs a coupled neutron response for the selected geometry"))
     end
     n=length(geometry.centers)
+    column_eV=neutron_column_energies(row,get(declaration,"dt_finite_burn_source",nothing),n,birth_energy_eV)
     function coefficients(key;count=nothing)
         values=get(row,key,nothing)
         values isa AbstractVector && (count===nothing || length(values)==count) &&
@@ -423,14 +548,20 @@ function mapped_shell_neutron_transport(g,geometry,magnet,surfaces,declaration;b
     breeder_heat=coefficients("blanket_heat_fraction";count=n)
     winding_heat=coefficients("winding_heat_fraction";count=n)
     tritium_yield=coefficients("tritons_per_source_neutron";count=n)
+    if any(k->haskey(row,k),("breeding_observable","blanket_lithium_per_source",
+            "outside_lithium_per_source","blanket_lithium_standard_error"))
+        coupled && haskey(row,"breeding_observable") ||
+            throw(ArgumentError("blanket tritium requires coupled reaction evidence"))
+    end
     end_escape_fraction=coefficients("escape_fraction";count=n)
     incidence=vec(transpose(area)*wall_weights)
     extra=if coupled
-        evidence=mapped_neutron_reaction_evidence(row,n,birth_energy_eV)
+        evidence=mapped_neutron_reaction_evidence(row,n,column_eV)
+        tritium_yield=evidence.admitted_tritons
         get(row,"fast_neutron_threshold_eV",nothing)==1e5 ||
             throw(ArgumentError("fast-neutron fluence must use E > 0.1 MeV"))
         _,heat_per_source=receiver_map("winding_volume_m3","winding_heat_eV_per_source_m3")
-        heat_weights=heat_per_source./birth_energy_eV
+        heat_weights=heat_per_source./transpose(column_eV)
         tracks=coefficients("winding_fast_track_length_m_per_source";count=n)
         relative(a,b)=maximum(abs.(a.-b)./max.(abs.(a),abs.(b),floatmin(Float64)))
         heat_integral=vec(transpose(winding_volumes)*heat_weights)
@@ -446,14 +577,14 @@ function mapped_shell_neutron_transport(g,geometry,magnet,surfaces,declaration;b
         all(photon_escape.<=end_escape_fraction) || throw(DomainError(photon_escape,"photon escape exceeds total escape"))
         other=coefficients("other_heat_fraction";count=n)
         deposited=first_wall_heat.+breeder_heat.+winding_heat.+other
-        available=1 .+evidence.release_eV./birth_energy_eV
+        available=1 .+evidence.release_eV./column_eV
         residual=maximum(abs.(deposited.+end_escape_fraction.-available)./max.(1.0,abs.(available),deposited))
         all(>=(0),available) && isfinite(residual) && residual<1e-12 ||
             throw(DomainError(residual,"coupled neutron-photon energy does not include the signed nuclear mass release"))
         (;coupled_neutron_gamma=true,winding_heat_weights=heat_weights,
           winding_fast_track_lengths=tracks,photon_escape_fraction=photon_escape,
           neutron_escape_fraction=end_escape_fraction.-photon_escape,
-          nuclear_mass_release_fraction=evidence.release_eV./birth_energy_eV,
+          nuclear_mass_release_fraction=evidence.release_eV./column_eV,
           initial_nuclear_mass_energy_J=evidence.initial_mass_energy_J,
           non_fusion_reaction_evidence=evidence,energy_balance_relative_defect=residual,
           other_heat_fraction=other)
@@ -478,7 +609,7 @@ function mapped_shell_neutron_transport(g,geometry,magnet,surfaces,declaration;b
     relative_error(declaration,"relative_error")
     breeding_error=relative_error(row,"breeding_relative_error")
     merge((;wall_area=sum(area),wall_weights,fast_weights,first_wall_heat,breeder_heat,winding_heat,tritium_yield,breeding_error,
-        source_neutron_energy_eV=birth_energy_eV,
+        source_neutron_energy_eV=birth_energy_eV,source_shell_energies_eV=column_eV,
         end_escape_fraction,uncovered_fraction,winding_volume),extra)
 end
 
@@ -609,7 +740,17 @@ function bind_shell_neutronics!(g,transport,neutron_energy,parameter,compute,obs
         "out"=>benchmark_node("shell_ray_peak","W/m^2","scalar","\$p","\$v","\$weights"))
     wall_peak=peak("surface_ray_wall_peak",transport.wall_weights)
     obs("ray_wall_peak",wall_peak,source;unit="W/m^2",relative=error)
-    winding_flux=peak("winding_fast_neutron_flux",transport.fast_weights)
+    # shell_ray_peak acts on powers. Convert each source column to a
+    # common energy before the peak reduction and lifetime conversion.
+    fast=transport.fast_weights
+    reference_J=neutron_energy
+    if get(transport,:coupled_neutron_gamma,false)
+        reference_J=transport.source_neutron_energy_eV*BENCHMARK_EV
+        isfinite(reference_J) && reference_J>0 || throw(DomainError(reference_J,"invalid reference energy"))
+        energies=get(transport,:source_shell_energies_eV,fill(transport.source_neutron_energy_eV,size(fast,2)))
+        fast=fast.*transpose(reference_J./(energies.*BENCHMARK_EV))
+    end
+    winding_flux=peak("winding_fast_neutron_flux",fast)
     local_heat=if hasproperty(transport,:coupled_neutron_gamma) && transport.coupled_neutron_gamma
         # Contract each independent heat receiver with source-cell powers,
         # retaining its physical 1/m^3 weight rather than a removal coefficient.
@@ -638,7 +779,7 @@ function bind_shell_neutronics!(g,transport,neutron_energy,parameter,compute,obs
     lifetime=spec["irradiation_time_s"]
     isfinite(lifetime)&&lifetime>0 || throw(DomainError(lifetime,"irradiation time must be positive"))
     exposure=compute("winding_fast_neutron_fluence",["flux"=>winding_flux,
-            "factor"=>parameter("fast_fluence_per_power_flux","s/J",lifetime/neutron_energy)],
+            "factor"=>parameter("fast_fluence_per_power_flux","s/J",lifetime/reference_J)],
         "out"=>benchmark_node("multiply","1/m^2","scalar","\$flux","\$factor"))
     obs("winding_fast_neutron_fluence",exposure,source;unit="1/m^2",relative=error)
 end

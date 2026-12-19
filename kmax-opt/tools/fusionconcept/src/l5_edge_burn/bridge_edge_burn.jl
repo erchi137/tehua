@@ -60,16 +60,18 @@ function prepare_support(output,upstream;force=false)
 end
 
 function h_equations_hash()
-    names=("multispecies_fp_burn.jl","kinetic_edge_sheath.jl","experiments_edge_burn.jl")
+    names=("multispecies_fp_burn.jl","kinetic_edge_sheath.jl","experiments_edge_burn.jl","../law_sol_two_zone.jl")
     Receipts.payload_sha256(Dict(n=>replace(read(joinpath(@__DIR__,n),String),"\r\n"=>"\n") for n in names))
 end
 
 function h_equations_compatible(recorded;equation_schema_version=nothing)
-    if equation_schema_version===nothing
-        return recorded in LEGACY_H_EQUATIONS || recorded==h_equations_hash()
-    end
-    equation_schema_version==EQUATION_SCHEMA_VERSION && recorded isa AbstractString &&
-        occursin(r"^[0-9a-f]{64}$",recorded)
+    (equation_schema_version===nothing || equation_schema_version==EQUATION_SCHEMA_VERSION) &&
+        (recorded in LEGACY_H_EQUATIONS || recorded==h_equations_hash())
+end
+
+function h_training_matches(record,source,support)
+    get(record,"support",nothing)==support && get(record,"source",nothing)==source &&
+        get(record,"equation_schema_version",EQUATION_SCHEMA_VERSION)==EQUATION_SCHEMA_VERSION
 end
 
 function prepare_h_training(output,coarse)
@@ -79,8 +81,7 @@ function prepare_h_training(output,coarse)
     support=Receipts.payload_sha256(coarse)
     if isfile(path)
         saved=read_signed(path,schema)
-        if saved["support"]==support && h_equations_compatible(saved["source"];
-                equation_schema_version=get(saved,"equation_schema_version",nothing))
+        if h_training_matches(saved,source,support)
             return named_record(saved["training"])
         end
     end

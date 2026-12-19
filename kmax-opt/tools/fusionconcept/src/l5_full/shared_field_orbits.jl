@@ -173,17 +173,80 @@ function shared_wall_connections(assembly,launches;field=shared_reactor_field(as
     end
 end
 
+function collisional_orbit(magnetic,species,start,distance,dt,steps,tolerance,bath,rng)
+    C=GK.Coils
+    H=GK.L5Hybrid
+    state=start
+    heat_e=heat_i=drift=gyro=0.0
+    birth=species.mass_kg*C.boris_dot(start.velocity,start.velocity)/2
+    for step in 1:steps
+        r=C.boris_orbit(magnetic,species,state,distance;dt,steps=1,
+            wall_tolerance_m=tolerance,sphere_tracing=true)
+        state=r.state
+        drift=max(drift,r.max_energy_drift)
+        gyro=max(gyro,r.max_gyro_step)
+        if !r.lost && !r.unresolved
+            b=bath(state.position,(step-0.5)*dt)
+            # An explicitly declared vacuum gap still advances the orbit.
+            if b!==nothing
+                fuel=H.fuel_applicability(b.fuel)
+                fuel.applicable || throw(ArgumentError(fuel.reason))
+                v=sqrt(C.boris_dot(state.velocity,state.velocity))
+                E=species.mass_kg*v^2/2
+                q=H.diffuse_alpha_energy(species,E,b.ne,b.Te_K,b.Ti_K,b.logΛ,fuel.fuel,dt,rng)
+                heat_e+=q.electron_J
+                heat_i+=q.ion_J
+                νs=last(H.collision_rates(species,b.ne,b.Te_K,b.Ti_K,v,b.logΛ,fuel.fuel,H.MAXWELLIAN_SPEED))
+                ref=C.boris_direction(2rand(rng)-1,2π*rand(rng))
+                velocity=H.scatter_pitch(C.boris_scaled(sqrt(q.energy_J/E),state.velocity),dt*νs,ref)
+                state=C.ParticleState(state.position,velocity)
+            end
+        end
+        if r.lost || r.unresolved || step==steps
+            remaining=species.mass_kg*C.boris_dot(state.velocity,state.velocity)/2
+            deficit=abs(birth-heat_e-heat_i-remaining)/birth
+            deficit<1e-6 || throw(DomainError(deficit,"alpha birth to wall energy imbalance"))
+            ledger=(;birth_J=birth,electron_J=heat_e,ion_J=heat_i,wall_J=r.lost ? remaining : 0.,
+                inventory_J=r.lost || r.unresolved ? 0. : remaining,
+                unresolved_J=r.unresolved ? remaining : 0.,relative_defect=deficit)
+            return (;r.lost,r.unresolved,state,completed_steps=step-1+r.completed_steps,
+                max_energy_drift=drift,max_gyro_step=gyro,ledger)
+        end
+    end
+end
+
+# Per birth, not per survivor. Signed bath work includes fluctuations.
+# Never count fast-ion inventory at cutoff as deposited energy.
+function orbit_deposition(outcomes)
+    length(outcomes)>0 || throw(ArgumentError("empty alpha cohort"))
+    function energy(k)
+        sum(getproperty(r.ledger,k) for r in outcomes)/length(outcomes)
+    end
+    birth=energy(:birth_J)
+    electron=energy(:electron_J)
+    ion=energy(:ion_J)
+    wall=energy(:wall_J)
+    stored=energy(:inventory_J)
+    unknown=energy(:unresolved_J)
+    defect=abs(birth-electron-ion-wall-stored-unknown)/birth
+    0<birth && all(isfinite,(birth,electron,ion,wall,stored,unknown)) &&
+        min(wall,stored,unknown)>=0 && defect<1e-6 ||
+        throw(DomainError(defect,"invalid alpha cohort balance"))
+    (;birth_J=birth,electron_J=electron,ion_J=ion,wall_J=wall,inventory_J=stored,
+        unresolved_J=unknown,relative_defect=defect)
+end
+
 """Full alpha orbits on the same source volume and wall mesh as neutron transport.
 
 Energy groups and their observation times are explicit physical inputs. The
 spatial launch density is the marginal of the supplied joint neutron source;
 this assumes alpha and neutron births share the same DT reaction locations.
-Orbit-only retention and loss-angle/energy samples do not include Coulomb
-slowing, energy-dependent birth correlations or a space-charge DEC solution.
+A supplied collision bath enables finite-window slowing and energy diffusion.
+Energy-dependent birth correlations and space-charge DEC are unresolved.
 """
 function shared_geometry_orbit_support(assembly,source;field=shared_reactor_field(assembly),
     energies_keV,durations_s,maximum_steps_s,particles_per_energy,seed=20261202,
-    wall_tolerance_m=1e-8,threaded=true,trace_end_apertures=false)
+    wall_tolerance_m=1e-8,threaded=true,trace_end_apertures=false,collision_bath=nothing)
     N=Neutronics;C=GK.Coils
     N.transport_geometry_digest(source.geometry)==assembly.geometry_sha256 ||
         throw(ArgumentError("alpha birth source belongs to a different transport geometry"))
@@ -223,16 +286,21 @@ function shared_geometry_orbit_support(assembly,source;field=shared_reactor_fiel
         steps=ceil(Int,durations_s[group]/maximum_steps_s[group]);dt=durations_s[group]/steps
         outcomes=Vector{NamedTuple}(undef,particles_per_energy)
         function evaluate(i)
-            r=C.boris_orbit(magnetic,species,particles[i],signed_distance;dt,steps,wall_tolerance_m,sphere_tracing=true)
+            r=collision_bath===nothing ?
+                C.boris_orbit(magnetic,species,particles[i],signed_distance;dt,steps,wall_tolerance_m,sphere_tracing=true) :
+                collisional_orbit(magnetic,species,particles[i],signed_distance,dt,steps,wall_tolerance_m,
+                    collision_bath,MersenneTwister(N.transport_seed(seed,i)))
             energy_J=species.mass_kg*sum(abs2,r.state.velocity)/2
             B=shared_magnetic_field(field,r.state.position);strength=norm(B)
             strength>0 || throw(DomainError(strength,"parallel loss energy is undefined at a magnetic null"))
             parallel=species.mass_kg*(C.boris_dot(r.state.velocity,B)/strength)^2/2
             entrance=trace_end_apertures && r.lost ?
                 dec_entrance_hit(wall,ports,r.state.position,r.state.velocity,dt,wall_tolerance_m) : :untracked
-            (;r.lost,r.unresolved,r.max_energy_drift,r.max_gyro_step,
+            outcome=(;r.lost,r.unresolved,r.max_energy_drift,r.max_gyro_step,
+                launch_position_m=particles[i].position,launch_velocity_m_s=particles[i].velocity,
                 time_s=dt*r.completed_steps,position_m=r.state.position,velocity_m_s=r.state.velocity,
                 total_energy_J=energy_J,parallel_energy_J=parallel,entrance)
+            collision_bath===nothing ? outcome : merge(outcome,(;r.ledger))
         end
         if threaded
             Threads.@threads for i in eachindex(outcomes)
@@ -243,7 +311,7 @@ function shared_geometry_orbit_support(assembly,source;field=shared_reactor_fiel
         end
         lost=count(r->r.lost,outcomes);unresolved=count(r->r.unresolved,outcomes)
         loss_rows=filter(r->r.lost,outcomes)
-        push!(rows,(;energy_keV=Float64(energy),n=particles_per_energy,lost,unresolved,
+        row=(;energy_keV=Float64(energy),n=particles_per_energy,lost,unresolved,
             retention=(particles_per_energy-lost-unresolved)/particles_per_energy,
             loss=lost/particles_per_energy,
             mean_loss_time_s=isempty(loss_rows) ? 0. : sum(r.time_s for r in loss_rows)/lost,
@@ -251,12 +319,13 @@ function shared_geometry_orbit_support(assembly,source;field=shared_reactor_fiel
             wilson95=(first(C.boris_wilson(lost,particles_per_energy)),
                 last(C.boris_wilson(lost+unresolved,particles_per_energy))),
             max_energy_drift=maximum(r->r.max_energy_drift,outcomes),
-            max_gyro_step=maximum(r->r.max_gyro_step,outcomes),outcomes))
+            max_gyro_step=maximum(r->r.max_gyro_step,outcomes),outcomes)
+        push!(rows,collision_bath===nothing ? row : merge(row,(;per_birth=orbit_deposition(outcomes))))
     end
     (;energies=Float64.(energies_keV),loss=[r.loss for r in rows],rows,seed,
         geometry_sha256=assembly.geometry_sha256,field_scope=field.scope,
         end_apertures_traced=trace_end_apertures,absorbing_limiter_bays=length(limiters),
-        collisions_and_slowing_included=false,loss_spectrum_after_slowing_resolved=false,
+        collisions_and_slowing_included=collision_bath!==nothing,loss_spectrum_after_slowing_resolved=false,
         finite_observation_window=true,whole_closed_toroidal_burn_validated=false,
         l5_full_all_physics_pillars_closed=false,full_physics_verified_net_gain=false)
 end

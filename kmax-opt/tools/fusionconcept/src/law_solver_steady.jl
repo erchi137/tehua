@@ -33,7 +33,7 @@ function solve_steady(candidate::Candidate; y0=initial_state(candidate), time::R
                      on_resource_linearization::Union{Nothing,Function}=nothing,
                      search_relations::Union{Nothing,Function}=nothing,
                      search_refinement::Union{Nothing,Function}=nothing,
-                     mathematical_trial::Bool=false,jacobian_workers::Int=1)
+                     mathematical_trial::Bool=false,jacobian_workers::Int=1,resolve_depletion::Bool=false)
     linear_solver in (:dense_reference,:sparse_lu) || throw(ArgumentError("unsupported linear solver: $linear_solver"))
     isfinite(time) && isfinite(tolerance) && tolerance > 0 ||
         throw(ArgumentError("time and positive tolerance must be finite"))
@@ -62,6 +62,7 @@ function solve_steady(candidate::Candidate; y0=initial_state(candidate), time::R
     workscale = rowscale
     original_norm(rr) = workscale===rowscale ? norm(rr,Inf) : norm(rr .* (workscale./rowscale),Inf)
     z = y ./ colscale
+    initial_z = resolve_depletion ? copy(z) : nothing
     state_directions=_law_difference_directions(length(z),_law_periodic_state_groups(candidate,execution,y),colscale)
     function evaluate_z(zz,local_plan=execution)
         yy = zz .* colscale
@@ -141,7 +142,13 @@ function solve_steady(candidate::Candidate; y0=initial_state(candidate), time::R
         J=nothing;C=nothing
         direction = try
             if resource_residuals===nothing
-                _law_newton_direction(evaluate_z,z,r;
+                # A fixed 2e-6 probe can exceed a depleted state. Reduce
+                # its dimensionless floor only after initially resolved
+                # coordinates drop into the probe range. Keep row scales,
+                # bounded trials and nonlinear acceptance unchanged.
+                depleted=resolve_depletion && any(i->abs(initial_z[i])>=0.1 &&
+                    0<abs(z[i])<1e-4,eachindex(z))
+                _law_newton_direction(evaluate_z,z,r;coordinate_floor=depleted ? 1e-3 : 1.0,
                     plan=execution,lower_bounds=lower./colscale,upper_bounds=upper./colscale,
                     fixed_columns=base_fixed,coupled_directions=state_directions,column_evaluators,linear_solver)
             else

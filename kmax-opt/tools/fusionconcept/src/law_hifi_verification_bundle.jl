@@ -1,18 +1,52 @@
-"""Decide net gain from nominal scope, bounded uncertainty and live closure evidence."""
-function compute_verified_net_gain(scope_net_gain,capabilities,hifi_review)
+function perturbation_window_passed(capabilities;duration_s=nothing)
+    capabilities isa AbstractDict && get(capabilities,"stability_status",nothing)=="computed" || return false
+    row=get(capabilities,"perturbation_stability",nothing)
+    row isa AbstractDict && get(row,"decision","")=="met" && get(row,"status","")=="computed" || return false
+    dt=get(row,"observed_duration_s",nothing)
+    required=get(row,"requested_duration_s",nothing)
+    amp=get(row,"amplification",nothing)
+    growth=get(row,"window_growth_rate_s",nothing)
+    all(card_number,(dt,required,amp,growth)) && dt>0 && 0<amp<=1 && growth<=0 &&
+        isapprox(dt,required;rtol=1e-12,atol=0) &&
+        (duration_s===nothing || isapprox(dt,duration_s;rtol=1e-12,atol=0)) &&
+        isapprox(log(amp),growth*dt;rtol=1e-10,atol=64eps())
+end
+
+"""Check one candidate's gain and uncertainty before applying the global qualification gate."""
+function candidate_net_gain_evidence(scope_net_gain,capabilities,hifi_review;candidate_only=false)
     scope_net_gain===true && capabilities isa AbstractDict && hifi_review isa AbstractDict || return false
+    independent_gain=candidate_only ? get(hifi_review,"candidate_Q_eng_lower",nothing) :
+        get(hifi_review,"l5_Q_eng_lower",nothing)
+    finite_concept_value(independent_gain) && independent_gain>0 &&
+        get(hifi_review,"l5_operating_regime",nothing) in ("steady","closed_cycle") || return false
+    perturbation_window_passed(capabilities) || return false
     evaluation=get(capabilities,"full_evaluation",Dict())
     evaluation isa AbstractDict && get(evaluation,"status","")=="computed_for_declared_task" &&
         get(capabilities,"uncertainty_status","")=="bounded" &&
         get(capabilities,"physical_evidence_complete",false)===true &&
-        get(hifi_review,"l5_full_all_physics_pillars_closed",false)===true &&
         get(hifi_review,"mainline_l5_roundtrip_passed",false)===true &&
         get(hifi_review,"assessment_mode","")=="mainline_live_solve"
 end
 
+function compute_verified_net_gain(scope_net_gain,capabilities,hifi_review)
+    candidate_net_gain_evidence(scope_net_gain,capabilities,hifi_review) &&
+        get(hifi_review,"l5_full_all_physics_pillars_closed",false)===true
+end
+
+function hifi_review_matches_task(record)
+    key=get(record,"task",nothing)
+    review=get(record,"hifi_review",nothing)
+    key isa AbstractVector && length(key)>=11 && key[2]=="steady_or_closed_cycle" &&
+        all(x->x isa AbstractString,key) && review isa AbstractDict &&
+        get(review,"mainline_task_sha256",nothing)==concept_task_digest(key)
+end
+
 function compute_expected_manifest_net_gain(record)
-    compute_verified_net_gain(get(record,"model_scope_net_gain",false),get(record,"capabilities",nothing),
-        get(record,"hifi_review",record))
+    hifi_review_matches_task(record) || return false
+    duration=tryparse(Float64,record["task"][3])
+    duration!==nothing && perturbation_window_passed(get(record,"capabilities",nothing);duration_s=duration) &&
+        compute_verified_net_gain(get(record,"model_scope_net_gain",false),
+        get(record,"capabilities",nothing),record["hifi_review"])
 end
 
 """Portable SI input and solved-state handoff for independent verification."""
@@ -31,6 +65,8 @@ function export_hifi_verification_bundle(config,assessment)
     profiles=get(row,"equilibrium_inputs",Dict())
     state=last(row["magnetic"])
     shape=get(state,"toroidal_equilibrium",state)
+    haskey(config,"fuel_mixture") && haskey(config,"dt_fuel") &&
+        throw(ArgumentError("ambiguous candidate fuel declarations"))
     fuel_key=haskey(config,"fuel_mixture") ? "fuel_mixture" : "dt_fuel"
     fuel=config[fuel_key]
     neutron_source=fuel_key=="dt_fuel" || shell_mixture_has_neutrons(shell_fuel_mixture(fuel))

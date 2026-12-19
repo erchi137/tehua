@@ -8,7 +8,8 @@ using ..Types: FieldShape, parse_si_unit, require_type_compatible, SI_UNITY, Typ
     unit_power
 import ..IR: evaluate
 using ..IR: physical_constraint_registry, is_physical_input_error, _ast_plan_signature, _is_coupled_ast, _is_spatial_ast, _law_conserved_rate_state,
-    _law_energy_inventory, _q_basis, _q_number, _SEM_GRAPH_PHYSICAL_CLOSURE_FORMULAS,
+    _law_energy_inventory, _q_basis, _q_number, _SEM_EXACT_AST_OPS, _SEM_EXACT_DOMAIN_PREDICATE_OPS,
+    _SEM_GRAPH_PHYSICAL_CLOSURE_FORMULAS,
     _sem_apply_process_error, _sem_graph_runtime_check_specs, _sem_import_legacy_power, _sem_safe_id, _sem_store_temperature,
     _sem_validate_conserved_source_bindings, semantic_model_registry, _state_value_shape, _value_ast,
     assemble_residual, ASTNode, build_execution_plan, Candidate, edit, equation_source_leaves,
@@ -20,7 +21,7 @@ using ..IR: physical_constraint_registry, is_physical_input_error, _ast_plan_sig
     TypeSpec, validate_candidate!, with_evaluation_inputs
 using ..Geometry: rebuild_spatial_discretization, simplex_geometry, spatial_curl, spatial_gradient
 using ..Physics: _coupled_matrix_metadata, _em_plasma_energy_potential, _LAW_BOLTZMANN_J_K, _LAW_KEV_J,
-    _FRC_STABILITY_DIAGNOSTIC_UNITS, _TOROIDAL_DIAGNOSTIC_UNITS, _SOL_DIAGNOSTIC_UNITS, _SHELL_MODEL_DOMAINS,
+    _FRC_STABILITY_DIAGNOSTIC_UNITS, _TOROIDAL_DIAGNOSTIC_UNITS, _SOL_DIAGNOSTIC_UNITS, _H_SOL_UNITS, _RECYCLED_SOL_UNITS, _SHELL_MODEL_DOMAINS,
     NUCLEAR_ATOMIC_MASS_U, nuclear_mass_defect_J, _law_species_inventory, _law_storage_components, DT_ALPHA_ENERGY_J, dt_bosch_hale_reactivity_m3_s,
     dt_event_channel, dt_fusion_event_rate_at_time, DT_NEUTRON_ENERGY_J, DT_RELEASE_ENERGY_J,
     DTFusionModel, em_current_continuity, em_electric_field, fusion_dt_rate, LAW_EM_MU0, LAW_MATTER_KB,

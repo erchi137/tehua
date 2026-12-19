@@ -1,11 +1,12 @@
 const _SHELL_AST_OPS = (:shell_conductive_flux, :em_curve_coil_field, :shell_equilibrium_field,
     :shell_thermal_conductance, :shell_outer_loss, :plasma_spitzer_exchange, :plasma_minimum_coulomb_log,
     :energetic_ion_electron_heating, :energetic_ion_ion_heating, :energetic_ion_downscatter,
-    :optically_thin_impurity_lines, :shell_inventory_relaxation_flux,
+    :optically_thin_impurity_lines, :density_impurity_lines, :shell_inventory_relaxation_flux,
     :shear_suppressed_diffusivity, :shell_reversal_diagnostic, :shell_boltzmann_transmission,
     :shell_toroidal_diagnostic, :shell_toroidal_3d_diagnostic, :shell_toroidal_vacuum_diagnostic,:shell_ray_peak,:critical_gradient_diffusivity,:shell_q_profile,
-    :shell_sol_fraction, :shell_sol_state_for_fraction, :shell_synchrotron, :shell_gas_dynamic_collisionality, :shell_spitzer_heating,
-    :shell_pitch_scattering_loss, :shell_pitch_scattering_collisionality, :shell_checked_fraction, :shell_periodic_envelope, :shell_coaxial_inductance,
+    :shell_recycled_sol,:shell_recycled_loss,:shell_reactive_sol, :shell_reactive_loss, :shell_density_sol, :shell_sol_fraction, :shell_sol_state_for_fraction, :shell_hydrogen_sol, :shell_hydrogen_loss, :shell_synchrotron, :shell_gas_dynamic_collisionality, :shell_spitzer_heating,
+    :shell_pitch_scattering_loss, :shell_pitch_scattering_collisionality, :shell_checked_fraction, :shell_periodic_envelope, :shell_coaxial_inductance, :shell_coaxial_gradient, :shell_buffer_discharge,
+    :shell_adiabatic_gradient, :shell_pulse_mean, :shell_cycle_duty, :shell_neutral_ion_frequency, :shell_neutral_cx_frequency,
     :shell_electron_neoclassical_diffusivity, :shell_sudo_density_ratio, :shell_mercier_minimum,
     :magnet_nb3sn_critical_density, :magnet_rebco_critical_density,
     :shell_normalized_log_gradient, :shell_magnetic_shear,:shell_ion_collisionality)
@@ -43,6 +44,22 @@ const _SHELL_MODEL_DOMAINS=let
         :shell_ion_collisionality=>domain("Maxwellian ion pitch scattering relative to local curvature drive",Tuple(1:7)),
         :critical_gradient_diffusivity=>domain("Local critical-gradient transport above the classical floor",(1,2,3,4,5,6,7,8);error="declared transport-form support"),
         :shell_q_profile=>domain("Safety factor on the declared equilibrium profiles",(2,3,4,5,6,7,9),(1,);error="declared equilibrium envelope"),
+        :shell_recycled_sol=>domain("Core particle and power driven atomic SOL",
+            (1,2,3,4,5,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,25,26),(6,22,23,27);error="atomic recycling and CX escape model"),
+        :shell_recycled_loss=>domain("Atomic energy debit under recycling",
+            (1,2,3,4,5,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,25,26),(6,22,23,27);error="atomic recycling and CX escape model"),
+        :shell_reactive_sol=>domain("Thermal H ionization, capture, CX and density-resolved impurity radiation",
+            (1,3,4,5,8,9,10,11,12,13,14,15,16,17,18,19,20,21,25),(2,6,7,22,23);error="unvalidated reaction and charge-state closure"),
+        :shell_reactive_loss=>domain("Hydrogen energy debit in the coupled density-resolved exhaust",
+            (1,3,4,5,8,9,10,11,12,13,14,15,16,17,18,19,20,21,25),(2,6,7,22,23);error="unvalidated reaction and charge-state closure"),
+        :shell_hydrogen_sol=>domain("Optically thin low-temperature H particle, energy and momentum balance",
+            (1,3,4,5,8,9,10,11,12,13,14,15,17,18,19,20,21,23),(2,6,7,16,22);error="independent molecular rate envelope"),
+        :shell_hydrogen_loss=>domain("Optically thin low-temperature H particle, energy and momentum balance",
+            (1,3,4,5,8,9,10,11,12,13,14,15,17,18,19,20,21,23),(2,6,7,16,22);error="independent molecular rate envelope"),
+        :density_impurity_lines=>domain("Optically thin log-bilinear line table at local density",
+            (1,2,4,5,6),(3,);error="unvalidated density-dependent emissivity"),
+        :shell_density_sol=>domain("Fixed drag and sonic sheath in the atomic density-temperature rectangle",
+            (1,3,4,5,8,9,10,11,12,13,14,15,16,17,18),(2,6,7);error="unvalidated density-dependent SOL response"),
         :shell_sol_fraction=>domain("Conductive transport and stable sonic sheath branch within the atomic table",
             (1,3,4,5,8,9,10,11,12,13,14,15,17),(2,6,7,16);error="declared SOL temperature and footprint envelopes"),
         :shell_sol_state_for_fraction=>domain("Sonic sheath state at the selected radiative power fraction",
@@ -61,7 +78,17 @@ const _SHELL_MODEL_DOMAINS=let
             error="device-dependent empirical scaling"),
         :shell_mercier_minimum=>domain("Local Mercier pressure expansion about the declared flux surface quadrature",
             (2,),(1,);error="external finite-beta equilibrium and omitted nonlinear response"),
+        :shell_neutral_cx_frequency=>domain("Cold H target, JUEL-4105 Eq. 44, 0.1 eV/u to 2 MeV/u",
+            (1,2,3);error="isotope scaling, mean ion speed and excited populations uncalibrated"),
+        :shell_neutral_ion_frequency=>domain("Outer-shell Maxwellian H I electron impact, Voronov 1997, 1 to 20000 eV",
+            Tuple(1:6);error="unquantified isotope, non-Maxwellian and excited-state effects"),
         :shell_periodic_envelope=>domain("Bounded periodic phase envelope",(2,);error=exact),
+        :shell_cycle_duty=>domain("Linear preparation and recovery, full operation, idle reset",
+            (2,3,4,5),(1,);error=exact),
+        :shell_adiabatic_gradient=>domain("Homologous cylindrical monatomic adiabatic work",(1,);error="unresolved nonadiabatic forcing within each step"),
+        :shell_pulse_mean=>domain("Integrated sine-squared drive over the accepted step",(2,),(1,3);error=exact),
+        :shell_buffer_discharge=>domain("Mean discharge of a linear energy buffer over the accepted interval",(4,),(3,);error=exact),
+        :shell_coaxial_gradient=>domain("Secant dL/dr over the accepted coaxial displacement",(1,3);error="thin coaxial current sheet"),
         :shell_coaxial_inductance=>domain("Azimuthal field energy between coaxial current sheets",(1,2,3);error="thin coaxial current sheet"),
         :shell_checked_fraction=>domain("Nonnegative partition fraction bounded by unity";error=exact),
         :shell_spitzer_heating=>domain("Parallel Spitzer resistivity for weakly coupled thermal electrons",
@@ -122,18 +149,49 @@ function _shell_ast_type(node, args, context)
 end
 
 function _shell_ast_evaluate(node,args; residual_trial=false)
-    if node.op in (:shell_sol_fraction,:shell_sol_state_for_fraction)
+    if node.op in (:shell_recycled_sol,:shell_recycled_loss,:shell_reactive_sol,:shell_reactive_loss,:shell_density_sol,:shell_sol_fraction,:shell_sol_state_for_fraction,:shell_hydrogen_sol,:shell_hydrogen_loss)
         units, _, _, _, _ = _plasma_shell_rate_signature(node.op)
         inputs=map(zip(args,units)) do (arg,unit)
             _spatial_convert(arg.value,arg.type.unit,parse_si_unit(unit))
         end
-        state=two_zone_exhaust(inputs...)
-        return state.fraction,Dict("target_temperature_K"=>state.target_temperature,
+        recycled=node.op in (:shell_recycled_sol,:shell_recycled_loss)
+        reactive=recycled || node.op in (:shell_reactive_sol,:shell_reactive_loss)
+        low=reactive || node.op in (:shell_hydrogen_sol,:shell_hydrogen_loss)
+        state=if node.op==:shell_density_sol
+            two_zone_exhaust(inputs[1:17]...;densities=inputs[18])
+        elseif low
+            h=NamedTuple{(:Tmin,:Tmax,:nmin,:nmax,:molecules,:rate,:exponent)}(Tuple(inputs[18:24]))
+            recycled && (h=merge(h,(core=inputs[26],recycling=inputs[27],branch=inputs[28])))
+            two_zone_exhaust(inputs[1:17]...;hydrogen=merge(h,(;reactive)),densities=reactive ? inputs[25] : nothing)
+        else
+            two_zone_exhaust(inputs...)
+        end
+        # Export the same SI geometry consumed by this solve. The axial
+        # installation's geometric half-length remains a separate input.
+        diagnostics=Dict("connection_length_m"=>inputs[3],
+            "upstream_area_m2"=>inputs[4],"parallel_target_area_m2"=>inputs[17],
+            "target_temperature_K"=>state.target_temperature,
             "upstream_temperature_K"=>state.upstream_temperature,"peak_heat_flux_W_m2"=>state.peak_flux,
             "upstream_density_m3"=>state.upstream_density,"upstream_pressure_Pa"=>state.upstream_pressure,
             "target_pressure_Pa"=>state.target_pressure,"parallel_heat_flux_W_m2"=>state.parallel_heat_flux,
             "target_ion_flux_m2_s"=>state.target_ion_flux,"target_density_m3"=>state.target_density,
-            "neutral_drag"=>state.neutral_drag)
+            "neutral_drag"=>state.neutral_drag,"target_area_m2"=>state.target_area_m2)
+        if low
+            z=state.hydrogen
+            if recycled
+                diagnostics["hydrogen_cold_density_m3"]=z.nH
+                diagnostics["hydrogen_fast_reionization_s"]=z.hot
+                diagnostics["hydrogen_fast_escape_s"]=z.escape
+            end
+            merge!(diagnostics,Dict("hydrogen_EIR_s"=>z.eir,"hydrogen_MAR_s"=>z.molecular,
+                "hydrogen_ionization_s"=>z.ion,"hydrogen_required_upstream_s"=>z.upstream,
+                "hydrogen_momentum_loss_Pa"=>z.momentum,"hydrogen_ionization_W"=>z.ionization,
+                "hydrogen_recombination_W"=>z.recombination,"hydrogen_CX_W"=>z.fast_neutrals,
+                "hydrogen_balance_defect"=>state.defect,"hydrogen_three_body_s"=>z.tbr,
+                "hydrogen_excitation_W"=>z.excitation,"hydrogen_CX_s"=>z.exchange,
+                "hydrogen_target_incident_s"=>z.incident))
+        end
+        return node.op in (:shell_hydrogen_loss,:shell_reactive_loss,:shell_recycled_loss) ? state.hydrogen_fraction : state.fraction,diagnostics
     end
     if node.op==:shell_toroidal_vacuum_diagnostic
         units, _, _, _, _ = _plasma_shell_rate_signature(node.op)

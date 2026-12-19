@@ -180,39 +180,196 @@ function cool!(p,g,rate_dt)
     sum(g.energy.*old)*(-expm1(-rate_dt))
 end
 
-function absorb_heat!(p,g,s,heat)
-    target = maxwell_population(g,s,sum(p),60.0)
-    capacity = sum(g.energy.*(target.-p))
-    a = heat/capacity
-    0<=real(a)<=1 || throw(DomainError(a,"deposited energy exceeds the resolved thermal support"))
-    @. p += a*(target-p)
+"""Apply a thermal energy port without specifying an arbitrary fast component.
+
+Add the difference of the two discrete Maxwellians with the measured
+density and the old and requested energy moments. This preserves the
+pre-existing kinetic residual bin by bin. It models bulk heating only.
+A depleted spectrum that cannot supply the decrement is outside its domain.
+"""
+function deposit_thermal_work!(p,g,s,heat)
+    iszero(heat) && return p
+    n=sum(p)
+    before=dot(g.energy,p)
+    isfinite(heat) && real(heat)>0 && isfinite(n) && real(n)>0 && real(before)>0 ||
+        throw(DomainError((;heat,n,before),"positive thermal inventory required"))
+    target=before+heat
+    limit=dot(g.energy,view(g.volumes,:,s))/sum(view(g.volumes,:,s))
+    real(target/n)<limit || throw(DomainError(target/n,"thermal work exceeds the resolved energy grid"))
+    residual=maxwell_population(g,s,n,equivalent_temperature(g,before/n))
+    final=maxwell_population(g,s,n,equivalent_temperature(g,target/n))
+    updated=p.+(final.-residual)
+    minimum(real,updated)>=0 ||
+        throw(DomainError(minimum(real,updated),"thermal work would exhaust a populated speed shell"))
+    isapprox(sum(updated),n;rtol=1e-12,atol=0) && isapprox(dot(g.energy,updated),target;rtol=1e-12,atol=0) ||
+        throw(ArgumentError("thermal work did not conserve the particle or energy moment"))
+    copyto!(p,updated)
 end
 
-function stix_rates(ne,Te,Ti,speed)
-    if ne isa Real && Te isa Real && Ti isa Real && speed isa Real
-        return Hybrid.collision_rates(Hybrid.α,ne,Te,Ti,speed,16.0)
+function absorb_heat!(p,g,s,heat)
+    iszero(heat) && return p
+    isfinite(heat) && real(heat)>=0 || throw(DomainError(heat,"invalid deposited thermal energy"))
+    density=sum(p)
+    target=maxwell_population(g,s,density,60.)
+    capacity=sum(g.energy.*(target.-p))
+    initial=p
+    remaining=heat
+    if real(heat)>real(capacity) || real(capacity)<=0
+        # Continue the same number-conserving thermal remap above its reference
+        # temperature. Constant occupancy per phase volume is the positive-
+        # temperature Maxwellian limit on this particular finite grid.
+        if real(capacity)>0
+            initial=target
+            remaining=heat-capacity
+        end
+        target=maxwell_population(g,s,density,Inf)
+        capacity=sum(g.energy.*(target.-initial))
     end
-    # Analytic tangent of the beta1 real-valued error function on the same branch.
-    νe,ion,scatter = Hybrid.stix_coefficients(Hybrid.α,ne,Te,16.0)
-    thermal = sqrt(2Hybrid.MHD.k_B*Ti/Hybrid.MHD.m_i)
-    x = speed/thermal
-    if real(x)>=6
-        kernel = inv(speed^3)
-    elseif real(x)<0.125
-        y=x*x
-        kernel=(4/sqrt(π))*(1/3+y*(-1/5+y*(1/14+y*(-1/54+y/264))))/thermal^3
+    fraction=remaining/capacity
+    isfinite(fraction) && 0<=real(fraction)<=1 ||
+        throw(DomainError((;heat,remaining,capacity),"deposited energy exceeds the resolved thermal support"))
+    @. p=initial+fraction*(target-initial)
+end
+
+function alpha_drag_model(s)
+    mode=Hybrid.electron_drag_model(get(s,:alpha_electron_drag,Hybrid.STIX_LOW_SPEED))
+    # The original Edge ion and pitch coefficients assume equimolar D–T.
+    mode==Hybrid.MAXWELLIAN_SPEED && s.g.fuel!=Hybrid.MHD.DT_FUEL &&
+        throw(ArgumentError("finite-speed coupled alpha model requires equimolar D-T"))
+    mode
+end
+
+stix_rates(ne,Te,Ti,speed,mode=Hybrid.STIX_LOW_SPEED)=
+    Hybrid.collision_rates(Hybrid.α,ne,Te,Ti,speed,16.,Hybrid.MHD.DT_FUEL,mode)
+
+function alpha_transfer!(after,s,dt,j,amount,ne,Te,Ti,cutoff,first_fast,mode)
+    E=s.fast_energy
+    speed = sqrt(2E[j]*keV_J/masses[3])
+    a,b,_ = stix_rates(ne,Te,Ti,speed,mode)
+    mid = speed*exp(-0.5dt*(a+b))
+    a,b,c = stix_rates(ne,Te,Ti,mid,mode)
+    loss_cone = linear_sample(s.orbit.energies,s.orbit.loss,clamp(E[j],first(s.orbit.energies),last(s.orbit.energies)))
+    loss = amount*(-expm1(-dt*c*loss_cone))
+    count = amount-loss
+    exponent=-2dt*(a+b)
+    drop=E[j]*(-expm1(exponent))
+    energy = E[j]*exp(exponent)
+    lost = count*drop
+    heat_e = lost*a/(a+b)
+    heat_i = lost*b/(a+b)
+    # On a picosecond clock the diagonal may round to one. Resolve the
+    # outgoing probability from the characteristic drop, not 1 - Q[j,j].
+    if real(drop)>=real(E[j]-cutoff)
+        captured,entry=count,energy
+    elseif j==first_fast
+        captured=count*drop/(E[j]-cutoff)
+        entry=cutoff
+        after[j]+=count-captured
+    elseif real(drop)<=E[j]-E[j-1]
+        down=count*drop/(E[j]-E[j-1])
+        after[j-1]+=down
+        after[j]+=count-down
+        captured,entry=zero(count),energy
+    elseif real(energy)<E[first_fast]
+        captured=count*(E[first_fast]-energy)/(E[first_fast]-cutoff)
+        entry=cutoff
+        after[first_fast]+=count-captured
     else
-        erf = Hybrid.collision_erf(real(x))+im*imag(x)*2exp(-real(x)^2)/sqrt(π)
-        kernel=(erf-2x*exp(-x^2)/sqrt(π))/speed^3
+        deposit_at!(after,E,count,energy)
+        captured,entry=zero(count),energy
     end
-    νe,ion*kernel,scatter*kernel
+    (;loss,heat_e,heat_i,captured,entry)
+end
+
+# Solve for inventory immediately before drag (after prompt losses and births).
+# With drag only to lower energies, the total outgoing probability is
+# better conditioned than 1 - Q[j,j] on a short kinetic clock.
+function alpha_stationary_inventory(Q,sinks,birth)
+    n=length(birth)
+    size(Q)==(n,n) && length(sinks)==n && all(isfinite,Q) && minimum(Q)>=0 &&
+        all(v->isfinite(v)&&v>=0,sinks) && all(v->isfinite(v)&&v>=0,birth) ||
+        throw(ArgumentError("invalid slowing kernel"))
+    before=copy(birth)
+    for j in n:-1:1
+        iszero(sum(@view Q[j+1:end,j])) || error("upward alpha transition in drag operator")
+        out=sinks[j]+sum(@view Q[1:j-1,j])
+        abs(out+Q[j,j]-1)<=64eps() || error("alpha kernel loses particles")
+        iszero(before[j]) && continue
+        out>0 || throw(DomainError(j,"populated fast alpha bin has no steady sink"))
+        before[j]/=out
+        for i in 1:j-1
+            before[i]+=Q[i,j]*before[j]
+        end
+    end
+    after=Q*before
+    all(isfinite,after) && isapprox(sum(before.*sinks),sum(birth);rtol=1e-11,atol=0) ||
+        error("fast alpha source and loss rates do not balance")
+    (;before,after)
+end
+
+function prompt_alpha_partition(s,ne,Te,Ti,mode,birth_E,number)
+    speed=sqrt(2birth_E*keV_J/masses[3])
+    a,b,_=stix_rates(ne,Te,Ti,speed,mode)
+    energy=number*birth_E
+    heat=energy*(-expm1(-2last(s.orbit.rows).mean_loss_time_s*(a+b)))
+    (;wall=energy-heat,electron=heat*a/(a+b),ion=heat*b/(a+b))
+end
+
+"""Stationary response conditional on a fixed bath, source and orbit kernel.
+
+Rates are per density unit per second, with energies in keV. This balance
+is a shooting reference, not an evolved initial population or elapsed time.
+"""
+function equilibrium_alphas(s,pop,dt)
+    isfinite(dt) && dt>0 || throw(ArgumentError("positive alpha step required"))
+    g,E=s.g,s.fast_energy
+    mode=alpha_drag_model(s)
+    r=reaction_moments(g,pop)
+    events=dt*r.events
+    events>0 || throw(DomainError(events,"positive D-T birth rate required"))
+    birth=zeros(length(E))
+    prompt=events*last(s.orbit.loss)
+    deposit_at!(birth,E,events-prompt,Qalpha+r.alpha_recoil/r.events)
+    thermal=copy(pop)
+    thermal[:,1].-=dt.*r.loss_d
+    thermal[:,2].-=dt.*r.loss_t
+    minimum(thermal)>=0 || throw(DomainError(dt,"fuel exhausted during equilibrium projection"))
+    n=density_moment(thermal)
+    ti=2energy_moment(g,thermal[:,1:2])/(3*(n[1]+n[2]))
+    te=2sum(g.energy.*thermal[:,4])/(3n[4])
+    Te,Ti=(keV_J/SI.SI_BOLTZMANN_J_K).*(te,ti)
+    cutoff=max(1.5ti,first(E))
+    first_fast=searchsortedfirst(E,cutoff)
+    Q=zeros(length(E),length(E))
+    orbit=zero(birth); ash=zero(birth)
+    electron=zero(birth); ion=zero(birth); ash_energy=zero(birth)
+    for j in eachindex(E)
+        row=alpha_transfer!(view(Q,:,j),s,dt,j,1.,n[4]*density_unit,Te,Ti,cutoff,first_fast,mode)
+        orbit[j]=row.loss
+        ash[j]=row.captured
+        electron[j]=row.heat_e; ion[j]=row.heat_i
+        ash_energy[j]=row.captured*row.entry
+    end
+    eq=alpha_stationary_inventory(Q,orbit.+ash,birth)
+    birth_E=Qalpha+r.alpha_recoil/r.events
+    direct=prompt_alpha_partition(s,n[4]*density_unit,Te,Ti,mode,birth_E,prompt)
+    channels=(;wall=(direct.wall+dot(orbit.*E,eq.before))/dt,
+        electron=(direct.electron+dot(electron,eq.before))/dt,
+        ion=(direct.ion+dot(ion,eq.before))/dt,ash=dot(ash_energy,eq.before)/dt)
+    power=r.events*birth_E
+    defect=abs(power-sum(values(channels)))/power
+    all(x->isfinite(x)&&x>=0,channels) && defect<1e-11 ||
+        throw(DomainError(defect,"stationary alpha energy ports do not balance"))
+    (;fast=eq.after,birth=events/dt,wall=(prompt+sum(orbit.*eq.before))/dt,
+        thermalized=sum(ash.*eq.before)/dt,energy=(;birth=power,channels...,relative_defect=defect))
 end
 
 function slow_alphas!(fast,pop,s,dt,events,recoil)
     g,E = s.g,s.fast_energy
+    mode=alpha_drag_model(s)
     retained = one(events)-last(s.orbit.loss)
     birth_E = Qalpha+recoil/events
-    lost_n,lost_E = (1-retained)*events,(1-retained)*events*birth_E
+    lost_n = (1-retained)*events
     deposit_at!(fast,E,retained*events,birth_E)
     n = density_moment(pop)
     thermal_i = (energy_moment(g,pop[:,1:2])/(n[1]+n[2]))*2/3
@@ -220,42 +377,22 @@ function slow_alphas!(fast,pop,s,dt,events,recoil)
     Te,Ti = (keV_J/SI.SI_BOLTZMANN_J_K).*(thermal_e,thermal_i)
     ne = n[4]*density_unit
     after = zero(fast)
-    birth_speed=sqrt(2birth_E*keV_J/masses[3])
-    prompt_e,prompt_i,_=stix_rates(ne,Te,Ti,birth_speed)
-    prompt_heat=lost_E*(-expm1(-2last(s.orbit.rows).mean_loss_time_s*(prompt_e+prompt_i)))
-    lost_E-=prompt_heat
-    heat_e=prompt_heat*prompt_e/(prompt_e+prompt_i)
-    heat_i=prompt_heat*prompt_i/(prompt_e+prompt_i)
+    direct=prompt_alpha_partition(s,ne,Te,Ti,mode,birth_E,lost_n)
+    lost_E=direct.wall
+    heat_e=direct.electron
+    heat_i=direct.ion
     ash = ash_energy = zero(events)
     cutoff=1.5real(thermal_i)>first(E) ? 1.5thermal_i : oftype(thermal_i,first(E))
     first_fast=searchsortedfirst(E,real(cutoff))
     for j in eachindex(E)
         real(fast[j])==0 && iszero(fast[j]) && continue
-        speed = sqrt(2E[j]*keV_J/masses[3])
-        a,b,_ = stix_rates(ne,Te,Ti,speed)
-        mid = speed*exp(-0.5dt*(a+b))
-        a,b,c = stix_rates(ne,Te,Ti,mid)
-        loss_cone = linear_sample(s.orbit.energies,s.orbit.loss,clamp(E[j],first(s.orbit.energies),last(s.orbit.energies)))
-        loss = fast[j]*(-expm1(-dt*c*loss_cone))
-        lost_n += loss
-        lost_E += loss*E[j]
-        count = fast[j]-loss
-        energy = E[j]*exp(-2dt*(a+b))
-        lost = count*(E[j]-energy)
-        heat_e += lost*a/(a+b)
-        heat_i += lost*b/(a+b)
-        # Include the moving thermal boundary as a remap node. Flux which
-        # reaches it is deposited even when the mean of a shell stays above it.
-        if real(energy)<=real(cutoff)
-            captured,entry=count,energy
-        elseif real(energy)<E[first_fast]
-            captured=count*(E[first_fast]-energy)/(E[first_fast]-cutoff)
-            entry=cutoff
-            after[first_fast]+=count-captured
-        else
-            deposit_at!(after,E,count,energy)
-            continue
-        end
+        row=alpha_transfer!(after,s,dt,j,fast[j],ne,Te,Ti,cutoff,first_fast,mode)
+        lost_n+=row.loss
+        lost_E+=row.loss*E[j]
+        heat_e+=row.heat_e
+        heat_i+=row.heat_i
+        captured,entry=row.captured,row.entry
+        iszero(captured) && continue
         deposit_at!(view(pop,:,3),g.energy,captured,entry)
         ash+=captured
         ash_energy+=captured*entry
@@ -274,17 +411,20 @@ function impurity_fractions(Te)
     weights./sum(weights)
 end
 
-function radiation_rates(pop,g)
+prescribed_core_radiation(grid,T_eV,electrons)=(zero(T_eV),zero(T_eV))
+
+function radiation_rates(pop,g,sol_grid=nothing)
     n = density_moment(pop)
     T = 1000*(2/3)*sum(g.energy.*pop[:,4])/n[4]
     z2 = sum(n[k]*charge_numbers[k]^2 for k in (1,2,3,5,6,7))
-    brems = 1.69e-38*density_unit*n[4]*z2*sqrt(T)/keV_J
+    seed_line,seed_z2=prescribed_core_radiation(sol_grid,T,n[4])
+    brems = 1.69e-38*density_unit*n[4]*(z2+seed_z2)*sqrt(T)/keV_J
     line = zero(T)
     for (s,E,upsilon) in ((5,900.,4.),(6,1700.,3.),(7,2600.,2.))
         excitation = 8.629e-12*upsilon*exp(-E/T)/sqrt(T*e_C/SI.SI_BOLTZMANN_J_K)
         line += density_unit*n[4]*n[s]*excitation*E/1000
     end
-    (;brems,line)
+    (;brems,line,seed_line)
 end
 
 function core_inventory(g,pop,fast,E)
@@ -306,42 +446,409 @@ end
 # Columns: D, T, He, W, nucleon number, electric charge, kinetic energy.
 port(d,t,h,w,b,z,e) = [d,t,h,w,b,z,e]
 
-function core_step!(pop,fast,s,x,edge0,book,dt;compare=false,domains=nothing)
+burn_neutral_puff(x,feed)=feed!==nothing && feed.status=="computed" &&
+    (feed.drives.closed_valve || hasproperty(feed.drives,:atomic_gas)) ? zero(x[2]) : 1+20000x[2]^2
+
+# Unilateral contact on a passive receiver. Preserve the signed energy
+# of the measured spectrum: any counterflow remains on the SOL side.
+function passive_wall_partition(total,conductive)
+    isfinite(total) && isfinite(conductive) || throw(DomainError((total,conductive),"nonfinite wall flux"))
+    absorbed=real(conductive)>0 ? conductive : zero(conductive)
+    (;absorbed,downstream=total-absorbed)
+end
+
+const CORE_SHELL_CAPACITY_REASON="outward radial spectrum exhausts a discrete core donor shell"
+const SOL_SHELL_CAPACITY_REASON="inward radial spectrum exhausts the finite upstream SOL donor shell"
+
+# Split only a barycentric quadrature overdraw at E[i] between the two
+# adjacent nodes with that mean. Reserve all original debits first. Neither
+# concurrent incoming flux nor a second use of a neighbour finances a debit.
+function adjacent_donor_projection(energy,requested,stock;splits=nothing)
+    length(energy)==length(requested)==length(stock) && all(isfinite,energy) &&
+        all(>(0),diff(energy)) && all(x->isfinite(x)&&x>=0,requested) &&
+        all(x->isfinite(x)&&x>=0,stock) || throw(ArgumentError("invalid nodal donor"))
+    applied=min.(requested,stock)
+    for i in eachindex(requested)
+        excess=requested[i]-applied[i]
+        excess>0 || continue
+        # Adjacent *available* nodes: reserve every other measured debit
+        # before sweeping across a run of depleted cells. Each split either
+        # saturates a donor or completes the deficit, so the sweep is finite.
+        l=i-1; h=i+1
+        while excess>0
+            while l>=1 && applied[l]>=stock[l]; l-=1; end
+            while h<=length(stock) && applied[h]>=stock[h]; h+=1; end
+            1<=l<i<h<=length(stock) || throw(DomainError(i,CORE_SHELL_CAPACITY_REASON))
+            a=(energy[h]-energy[i])/(energy[h]-energy[l]); b=1-a
+            min(a,b)>0 || throw(DomainError(i,CORE_SHELL_CAPACITY_REASON))
+            left=(stock[l]-applied[l])/a;right=(stock[h]-applied[h])/b
+            amount=min(excess,left,right)
+            amount>0 || throw(DomainError(i,CORE_SHELL_CAPACITY_REASON))
+            applied[l]=amount==left ? stock[l] : applied[l]+amount*a
+            applied[h]=amount==right ? stock[h] : applied[h]+amount*b
+            if splits!==nothing
+                push!(splits,(;node=i,lower=l,upper=h,cold=amount*a,hot=amount*b))
+            end
+            excess-=amount
+        end
+    end
+    all(applied.<=stock) && isapprox(sum(applied),sum(requested);rtol=1e-12) &&
+        isapprox(dot(energy,applied),dot(energy,requested);rtol=1e-12) ||
+        throw(DomainError(sum(requested),CORE_SHELL_CAPACITY_REASON))
+    applied
+end
+
+function closed_radial_outflow!(pop,g,face,dt)
+    exchange=get(face,:directional_exchange,nothing)
+    projections=NamedTuple[]
+    withdrawals=map(eachindex(face.columns)) do j
+        k=face.columns[j]
+        donor=view(pop,:,k)
+        count=dt*face.particles_per_s[j]
+        energy=dt*face.energy_keV_per_s[j]
+        try
+            count<sum(donor) || throw(DomainError(count,"radial step exhausts a reacting or electron population"))
+            if face.nodal_rates===nothing
+                outward_shell_withdrawal(g.energy,donor,count,energy)
+            elseif exchange!==nothing
+                outgoing=dt.*view(exchange.outward,:,j)
+                incoming=dt.*view(exchange.inward,:,j)
+                if !all(outgoing.<=donor)
+                    get(exchange,:adjacent_projection,false) || throw(DomainError(count,CORE_SHELL_CAPACITY_REASON))
+                    requested=outgoing
+                    splits=NamedTuple[]
+                    outgoing=try
+                        adjacent_donor_projection(g.energy,requested,donor;splits)
+                    catch err
+                        err isa DomainError && err.msg==CORE_SHELL_CAPACITY_REASON || rethrow()
+                        i=err.val isa Int ? err.val : findfirst(requested.>donor)
+                        throw(DomainError((;column=j,node=i,energy_keV=g.energy[i],step_s=dt,
+                            requested_m3=requested[i]*density_unit,available_m3=donor[i]*density_unit,
+                            gross_m3=sum(requested)*density_unit,inventory_m3=sum(donor)*density_unit),
+                            CORE_SHELL_CAPACITY_REASON))
+                    end
+                    push!(projections,(;column=j,stock=copy(donor),requested,applied=outgoing,splits))
+                end
+                remaining=view(exchange.remaining,:,j)
+                all(incoming.<=remaining) || throw(DomainError(count,SOL_SHELL_CAPACITY_REASON))
+                debit=outgoing.-incoming
+                abs(sum(debit)-count)<=1e-10*sum(outgoing.+incoming) &&
+                    abs(dot(g.energy,debit)-energy)<=1e-10*dot(g.energy,outgoing.+incoming) ||
+                    throw(DomainError(count,"directional shell exchange differs from the requested net moments"))
+                debit
+            else
+                debit=dt.*view(face.nodal_rates,:,j)
+                all((0 .<= debit).&(debit .<= donor)) ||
+                    throw(DomainError(count,"measured outward shell flux exceeds a discrete donor shell"))
+                isapprox(sum(debit),count;rtol=1e-10,atol=0) && isapprox(dot(g.energy,debit),energy;rtol=1e-10,atol=0) ||
+                    throw(DomainError(count,"measured shell debits differ from the requested radial moments"))
+                debit
+            end
+        catch err
+            err isa DomainError || rethrow()
+            if face.on_flux_rejection!==nothing
+                face.on_flux_rejection((;face.face...,discrete_burn_inventory_available=true,
+                    rejection_reason=err.msg,species_id=string(species_ids[k]),actual_burn_step_s=dt,
+                    requested_density_m3=count*density_unit,requested_energy_J_m3=energy*density_unit*keV_J,
+                    shell_energy_keV=g.energy,shell_density_m3=donor.*density_unit,
+                    remaining_edge_shell_density_per_core_volume_m3=exchange===nothing ? Float64[] : exchange.remaining[:,j].*density_unit))
+            end
+            rethrow()
+        end
+    end
+    counts=sum.(withdrawals)
+    energies=[dot(g.energy,w) for w in withdrawals]
+    # For a given mean, adjacent occupied nodes bound variance below and the
+    # outer occupied nodes bound it above. Finite shell capacities can narrow
+    # this interval. These bounds describe the outgoing spectrum at this step.
+    variance_bounds=map(eachindex(withdrawals)) do j
+        if exchange!==nothing
+            outward=view(exchange.outward,:,j)
+            sum(outward)>0 || return (0.,0.)
+            if hasproperty(exchange,:outward_variance_keV2)
+                variance=exchange.outward_variance_keV2[j]
+                return (variance,variance)
+            end
+            mean_out=dot(g.energy,outward)/sum(outward)
+            variance=dot((g.energy.-mean_out).^2,outward)/sum(outward)
+            return (variance,variance)
+        end
+        iszero(counts[j]) && return (0.,0.)
+        donor=view(pop,:,face.columns[j])
+        occupied=g.energy[donor.>0]
+        mean_keV=energies[j]/counts[j]
+        below=occupied[clamp(searchsortedlast(occupied,mean_keV),1,length(occupied))]
+        above=occupied[clamp(searchsortedfirst(occupied,mean_keV),1,length(occupied))]
+        (max(0.,(mean_keV-below)*(above-mean_keV)),
+            max(0.,(mean_keV-first(occupied))*(last(occupied)-mean_keV)))
+    end
+    # Commit only after every core and edge donor passed its capacity test.
+    exchange===nothing || (exchange.remaining .-= dt.*exchange.inward)
+    for (k,w) in zip(face.columns,withdrawals)
+        pop[:,k].-=w
+    end
+    (;counts,energies,variance_bounds,projections,applied_shells=face.nodal_rates===nothing ? nothing : withdrawals)
+end
+
+function mirror_escape_rate(ni,ti,te,s,dt;radial_rate=s.particle_rate)
+    mass=s.g.fuel.effective_mass_kg
+    vel=sqrt((ti+te)*keV_J/mass)
+    pref=density_unit*e_C^4/(12π^1.5*SI.SI_VACUUM_PERMITTIVITY_F_M^2*
+        sqrt(mass)*(ti*keV_J)^1.5)
+    function rate_and_derivative(n)
+        lnΛ=23-log(sqrt(2n*density_unit/1e6)/(1000ti)^1.5)
+        ν=pref*n*lnΛ
+        transit=1+ν*s.half_length/vel
+        rate=s.transport.loss_cone*ν/transit+radial_rate
+        derivative=s.transport.loss_cone*pref*(lnΛ-0.5)/transit^2
+        rate,derivative
+    end
+    remaining=ni
+    for _ in 1:30
+        rate,derivative=rate_and_derivative(remaining)
+        delta=(remaining*(1+dt*rate)-ni)/(1+dt*(rate+remaining*derivative))
+        remaining-=delta
+        abs(delta)<2e-14*real(ni) && break
+    end
+    escape_rate=first(rate_and_derivative(remaining))
+    real(escape_rate)>0 || error("net mirror outflow reversed")
+    escape_rate
+end
+
+function inject_shell_cold_fuel!(pop,s,source,dt)
+    g=s.g
+    pairs=dt*source.pairs_s/(s.volume*density_unit)
+    enthalpy=source.ion_enthalpy_J_per_pair/keV_J
+    cost=pairs*source.electron_ionization_J_per_pair/keV_J
+    all(x->isfinite(x)&&x>=0,(pairs,enthalpy,cost)) || throw(ArgumentError("invalid cold-fuel particle or energy input"))
+    p=view(pop,:,4)
+    available=dot(g.energy,p)
+    iszero(first(g.energy)) || throw(ArgumentError("cold electron injection needs a zero-energy cell"))
+    0<=real(cost)<real(available) || throw(DomainError(cost,"cold fuel ionization exhausts the electron energy"))
+    # The shell declares particle and enthalpy moments, without an inlet
+    # spectrum. Deposit each isotope at the mean using two adjacent cells.
+    f=get(source,:inlet_D_fraction,0.5)
+    f isa Real && !(f isa Bool) && 0<f<1 || throw(ArgumentError("invalid inlet D atom fraction"))
+    deuterium,tritium=2f*pairs,2(1-f)*pairs
+    for (k,amount) in enumerate((deuterium,tritium))
+        deposit_at!(view(pop,:,k),g.energy,amount,enthalpy/2)
+    end
+    p[1]+=2pairs
+    if cost>0
+        cool!(p,g,-log1p(-cost/available))
+    end
+    (;pairs,deuterium,tritium,enthalpy=pairs*enthalpy,ionization=cost)
+end
+
+# A captured atomic D contributes one ion at its declared kinetic energy
+# and one cold electron. Debit the same ionization potential as the shell.
+function inject_atomic_deuterium!(pop,s,feed)
+    beam=feed.drives.atomic_beam
+    energy=beam.energy_J/keV_J
+    incident=feed.beam_incident_J/(s.volume*density_unit*keV_J)
+    resolved=hasproperty(feed,:packets)
+    bypass=resolved ? 0. : incident*beam.bypass
+    captured=resolved ? incident : incident*(1-beam.bypass)
+    number=resolved ? sum((q.captured_J/q.energy_J for q in feed.packets);init=0.)/(s.volume*density_unit) : captured/energy
+    cost=number*feed.electron_ionization_J_per_pair/(2keV_J)
+    e=view(pop,:,4)
+    available=dot(e,s.g.energy)
+    iszero(first(s.g.energy)) && 0<energy<=last(s.g.energy) && 0<=bypass<=incident &&
+        isfinite(incident) && 0<=cost<available || throw(DomainError(energy,"beam exceeds spectral or electron inventory support"))
+    if resolved
+        for q in feed.packets
+            E=q.energy_J/keV_J
+            0<E<=last(s.g.energy) || throw(DomainError(E,"ray energy outside kinetic grid"))
+            deposit_at!(view(pop,:,1),s.g.energy,q.captured_J/(q.energy_J*s.volume*density_unit),E)
+        end
+    else
+        deposit_at!(view(pop,:,1),s.g.energy,number,energy)
+    end
+    e[1]+=number
+    cost>0 && cool!(e,s.g,-log1p(-cost/available))
+    (;incident,bypass,captured,number,cost)
+end
+
+function apply_parallel_circuit_work!(pop,g,circuit,dt)
+    requested=circuit.species_work_W_m3.*(dt/(density_unit*keV_J))
+    applied=map(circuit.columns,requested) do k,work
+        p=view(pop,:,k)
+        before=copy(p)
+        available=dot(g.energy,before)
+        if work<0
+            -work<real(available) || throw(DomainError(work,"parallel field work exhausts a species donor"))
+            cool!(p,g,-log1p(work/available))
+        elseif work>0
+            absorb_heat!(p,g,k,work)
+        end
+        actual=dot(g.energy,p.-before)
+        abs(actual-work)<=128eps()*max(abs(available),abs(work)) ||
+            error("parallel field work differs from the species energy change")
+        actual
+    end
+    applied
+end
+
+function core_step!(pop,fast,s,x,edge0,book,dt;compare=false,domains=nothing,interior=false)
     g=s.g
     unit=zero(eltype(pop))
     n=density_moment(pop)
     Ti=(2/3)*energy_moment(g,pop[:,1:2])/(n[1]+n[2])
     Te=(2/3)*sum(g.energy.*pop[:,4])/n[4]
-    fuel=dt*(18+55x[1])*exp(-n[4])
     d_fraction=g.fuel.deuterium_fraction
     fuel_mass=3-d_fraction
-    feed_energy=unit
-    for (k,count,T) in ((1,fuel*d_fraction,8.0),(2,fuel*(1-d_fraction),8.0),(4,fuel,0.2))
-        source=maxwell_population(g,k,count,T)
-        pop[:,k].+=source
-        feed_energy+=sum(g.energy.*source)
+    shell_feed=hasproperty(s,:shell_cold_fuel) ? s.shell_cold_fuel : nothing
+    bound_feed=shell_feed!==nothing && shell_feed.status=="computed"
+    ionization_cost=unit
+    if bound_feed
+        injected=inject_shell_cold_fuel!(pop,s,shell_feed,dt)
+        d_in,t_in=injected.deuterium,injected.tritium
+        fuel=2injected.pairs
+        feed_baryons=2d_in+3t_in
+        feed_energy=injected.enthalpy
+        ionization_cost=injected.ionization
+        record!(book,"cold_fuel_ionization",port(0,0,0,0,0,0,-ionization_cost))
+    else
+        fuel=dt*(18+55x[1])*exp(-n[4])
+        d_in=fuel*d_fraction; t_in=fuel*(1-d_fraction)
+        feed_baryons=fuel_mass*fuel
+        feed_energy=unit
+        for (k,count,T) in ((1,d_in,8.0),(2,t_in,8.0),(4,fuel,0.2))
+            source=maxwell_population(g,k,count,T)
+            pop[:,k].+=source
+            feed_energy+=sum(g.energy.*source)
+        end
     end
-    record!(book,"quasineutral_fuel",port(fuel*d_fraction,fuel*(1-d_fraction),0,0,fuel_mass*fuel,0,feed_energy))
+    record!(book,"quasineutral_fuel",port(d_in,t_in,0,0,feed_baryons,0,feed_energy))
+    gas_heat=unit
+    if bound_feed && hasproperty(shell_feed.drives,:atomic_gas)
+        hasproperty(shell_feed,:gas_pairs_s) || throw(ArgumentError("atomic gas requires resolved shell injection"))
+        if hasproperty(shell_feed,:neutral)
+            N=s.volume*density_unit
+            count=zeros(2)
+            transfer=0.
+            swaps=zeros(2)
+            for (i,row) in enumerate(shell_feed.neutral)
+                count[i]=row.ionized/N
+                donor=view(pop,:,i)
+                fraction=row.cx/(N*sum(donor))
+                0<=fraction<1 || throw(DomainError(fraction,"CX exhausts isotope donor"))
+                # An ion donor j leaves with its measured energy. The cold
+                # ion replacing it may belong to the other isotope.
+                available=dot(g.energy,donor)
+                removed=row.donor_keV*row.cx/N
+                0<=removed<available || throw(DomainError(removed,"CX exhausts ion energy"))
+                donor .*= 1-fraction
+                correction=available*fraction-removed
+                if correction<0
+                    cool!(donor,g,-log1p(correction/(available*(1-fraction))))
+                elseif correction>0
+                    deposit_thermal_work!(donor,g,i,correction)
+                end
+                gained=(row.cx_self+row.cx_gain)/N
+                deposit_at!(donor,g.energy,gained,row.cold_keV)
+                swaps[i]=(row.cx_gain-row.cx_donor)/N
+                transfer+=removed-gained*row.cold_keV
+                if count[i]>0
+                    mean=row.ion_J/(row.ionized*keV_J)
+                    0<=mean<=last(g.energy) || throw(DomainError(mean,"neutral outside energy grid"))
+                    deposit_at!(donor,g.energy,count[i],mean)
+                end
+                gas_heat+=row.ion_J/(N*keV_J)
+            end
+            cost=sum(count)*shell_feed.electron_ionization_J_per_pair/(2keV_J)
+            e=view(pop,:,4)
+            available=dot(g.energy,e)
+            0<=cost<available || throw(DomainError(cost,"finite gas exhausts electron energy"))
+            e[1]+=sum(count)
+            cost>0 && cool!(e,g,-log1p(-cost/available))
+            baryons=2count[1]+3count[2]
+            record!(book,"edge_neutral_gas",port(count[1],count[2],0,0,baryons,0,gas_heat))
+            swaps[1]==-swaps[2] || throw(ArgumentError("charge exchange created plasma charge"))
+            swapped_baryons=2swaps[1]+3swaps[2]
+            record!(book,"neutral_cx_transfer",port(swaps[1],swaps[2],0,0,swapped_baryons,0,-transfer))
+            record!(book,"external_SOL_ionization",port(0,0,0,0,0,0,-cost))
+            if domains!==nothing
+                record!(first(domains),"atomic_gas",[baryons,0,gas_heat])
+                record!(first(domains),"neutral_cx_transfer",[swapped_baryons,0,-transfer])
+                record!(first(domains),"external_SOL_ionization",[0,0,-cost])
+            end
+        else
+            gas_source=merge(shell_feed,(;pairs_s=shell_feed.gas_pairs_s,inlet_D_fraction=0.5))
+            atomic=inject_shell_cold_fuel!(pop,s,gas_source,dt)
+            gas_heat=atomic.enthalpy
+            record!(book,"edge_neutral_gas",port(atomic.pairs,atomic.pairs,0,0,5atomic.pairs,0,gas_heat))
+            record!(book,"external_SOL_ionization",port(0,0,0,0,0,0,-atomic.ionization))
+            if domains!==nothing
+                record!(first(domains),"atomic_gas",[5atomic.pairs,0,gas_heat])
+                record!(first(domains),"external_SOL_ionization",[0,0,-atomic.ionization])
+            end
+        end
+    end
+    beam_draw=unit
+    if bound_feed && hasproperty(shell_feed.drives,:atomic_beam)
+        hasproperty(shell_feed,:beam_incident_J) || throw(ArgumentError("beam injection requires spatial resolution"))
+        beam=inject_atomic_deuterium!(pop,s,shell_feed)
+        beam_draw=beam.incident
+        record!(book,"beam_particles_in",port(beam.number,0,0,0,2beam.number,0,0))
+        record!(book,"auxiliary_heating",port(0,0,0,0,0,0,beam.incident))
+        record!(book,"beam_shine_through",port(0,0,0,0,0,0,-beam.bypass))
+        record!(book,"beam_ionization",port(0,0,0,0,0,0,-beam.cost))
+        if domains!==nothing
+            record!(first(domains),"captured_beam",[2beam.number,0,beam.captured])
+            record!(first(domains),"beam_ionization",[0,0,-beam.cost])
+        end
+    end
     # Finite-power thermal and fast-ion actuators, with measured kinetic work.
     heat=unit
-    for (k,rate,T) in ((1,8*(1-x[5]),18.),(2,8*(1-x[5]),18.),
-            (1,8x[5],48.),(2,8x[5],48.),(4,6+8x[6],13.))
-        p=view(pop,:,k)
-        delta=(-expm1(-dt*rate)).*(maxwell_population(g,k,sum(p),T).-p)
-        p.+=delta
-        heat+=sum(g.energy.*delta)
+    heater=hasproperty(s,:auxiliary_heater) ? s.auxiliary_heater : nothing
+    if heater===nothing
+        for (k,rate,T) in ((1,8*(1-x[5]),18.),(2,8*(1-x[5]),18.),
+                (1,8x[5],48.),(2,8x[5],48.),(4,6+8x[6],13.))
+            p=view(pop,:,k)
+            delta=(-expm1(-dt*rate)).*(maxwell_population(g,k,sum(p),T).-p)
+            p.+=delta
+            heat+=sum(g.energy.*delta)
+        end
+    else
+        isfinite(heater.total_power_W) && heater.total_power_W>=0 &&
+            isfinite(heater.ion_fraction) && 0<=heater.ion_fraction<=1 ||
+            throw(ArgumentError("finite nonnegative auxiliary power and a bounded ion fraction required"))
+        deposited=dt*heater.total_power_W/(s.volume*density_unit*keV_J)
+        dep_i=deposited*heater.ion_fraction
+        dep_e=deposited*(1-heater.ion_fraction)
+        deposit! = get(heater,:bulk_thermal,false) ? deposit_thermal_work! : absorb_heat!
+        if dep_e>0
+            deposit!(view(pop,:,4),g,4,dep_e)
+        end
+        if dep_i>0
+            for k in 1:2
+                deposit!(view(pop,:,k),g,k,dep_i*n[k]/(n[1]+n[2]))
+            end
+        end
+        heat+=dep_e+dep_i
     end
-    # The imposed zero-net-current boundary closes the bootstrap current
-    # through a resistive return channel. Its electric work heats electrons.
-    resistivity=1.03e-4*16/(1000Te)^1.5
-    return_work=dt*resistivity*s.transport.Jbs_A_m2^2/(density_unit*keV_J)
-    absorb_heat!(view(pop,:,4),g,4,return_work)
-    heat+=return_work
+    circuit=get(s.transport,:open_circuit,nothing)
+    parallel_species_work=nothing
+    return_work=unit
+    if circuit===nothing
+        resistivity=1.03e-4*16/(1000Te)^1.5
+        return_work=dt*resistivity*s.transport.Jbs_A_m2^2/(density_unit*keV_J)
+        absorb_heat!(view(pop,:,4),g,4,return_work)
+        heat+=return_work
+    else
+        parallel_species_work=apply_parallel_circuit_work!(pop,g,circuit,dt)
+    end
     record!(book,"auxiliary_heating",port(0,0,0,0,0,0,heat))
     apply_fp_collisions!(g,pop,dt)
     r=reaction_moments(g,pop)
     comparison=compare ? maxwell_comparison(g,pop) : nothing
     events=dt*r.events
+    spectrum=if hasproperty(s,:neutron_groups) && s.neutron_groups!==nothing
+        (;neutron_spectrum=neutron_group_births(s.neutron_groups,pop,s.volume,dt))
+    else
+        (;)
+    end
     pop[:,1].-=dt.*r.loss_d
     pop[:,2].-=dt.*r.loss_t
     minimum(real,pop)>=0 || throw(DomainError(dt,"burn step exhausted a reactant shell"))
@@ -361,72 +868,160 @@ function core_step!(pop,fast,s,x,edge0,book,dt;compare=false,domains=nothing)
     wall_e=sum(g.energy.*p)*electron_fraction
     p.*=(1-electron_fraction)
     record!(book,"ambipolar_fast_loss_electrons",port(0,0,0,0,0,2α.lost_n,-wall_e))
-    rad=radiation_rates(pop,g)
-    radiation=cool!(p,g,(rad.brems+rad.line)*dt/sum(g.energy.*p))
-    record!(book,"bremsstrahlung",port(0,0,0,0,0,0,-radiation*rad.brems/(rad.brems+rad.line)))
-    record!(book,"impurity_line_radiation",port(0,0,0,0,0,0,-radiation*rad.line/(rad.brems+rad.line)))
-    Qi=unit
-    for k in (1,2,3,5,6,7)
-        Qi+=cool!(view(pop,:,k),g,s.ion_cooling*dt)
+    rad=radiation_rates(pop,g,s.sol_cells)
+    total=rad.brems+rad.line+rad.seed_line
+    radiation=cool!(p,g,total*dt/sum(g.energy.*p))
+    record!(book,"bremsstrahlung",port(0,0,0,0,0,0,-radiation*rad.brems/total))
+    record!(book,"impurity_line_radiation",port(0,0,0,0,0,0,-radiation*rad.line/total))
+    if !iszero(rad.seed_line)
+        record!(book,"exhaust_seed_core_radiation",port(0,0,0,0,0,0,-radiation*rad.seed_line/total))
     end
-    Qe=cool!(p,g,s.electron_cooling*dt)
-    # Backward-Euler density closes the quadratic collisional loss rate.
-    # An explicit start-of-step density can exhaust the entire fuel reservoir.
+    if domains!==nothing
+        core,fast_book,_=domains
+        record!(core,"fuel", [feed_baryons,0,feed_energy])
+        bound_feed && record!(core,"cold_fuel_ionization",[0,0,-ionization_cost])
+        record!(core,"heating", [0,0,heat])
+        record!(core,"D_T_burn", [-5events,-2events,-reactant_energy])
+        record!(core,"alpha_deposition", [4α.ash,2α.ash,α.ash_energy+α.heat_e+α.heat_i])
+        record!(core,"return_current_electrons", [0,2α.lost_n,-wall_e])
+        record!(core,"photons", [0,0,-radiation])
+        record!(fast_book,"birth", [4events,2events,events*α.birth_E])
+        record!(fast_book,"wall", [-4α.lost_n,-2α.lost_n,-α.lost_E])
+        record!(fast_book,"thermalization", [-4α.ash,-2α.ash,-α.ash_energy])
+        record!(fast_book,"work_on_thermal_species", [0,0,-α.heat_e-α.heat_i])
+    end
+    fast_error=max(abs(real(fast_energy_error))/max(real(old_fast+events*α.birth_E),1e-30),
+        abs(real(fast_n_error))/max(real(old_fast_n+events),1e-30))
+    supplied_heat=heater===nothing ? nothing : (;ion=dep_i,electron=dep_e,return_work)
+    # A closed interior cell has no direct radial boundary, pumping port
+    # or SOL connection. Face exchange is advanced by the spatial caller.
+    if interior
+        iszero(s.transport.loss_cone) && bound_feed && heater!==nothing ||
+            throw(ArgumentError("interior burn requires a closed, driven shell"))
+        scale=s.volume*density_unit*keV_J/(dt*1e6)
+        metrics=(;fusion_MW=events*(Qalpha+Qneutron)*scale,alpha_e_MW=α.heat_e*scale,
+            alpha_i_MW=α.heat_i*scale,thermalized_He4_s=α.ash*s.volume*density_unit/dt,
+            neutron_MW=neutron*scale,line_and_brems_MW=radiation*scale,
+            core_heater_MW=heat*scale,fuel_and_services_MW=feed_energy*scale,
+            auxiliary_MW=(heat+feed_energy)*scale)
+        return (;edge=nothing,metrics,fast_error,sol_error=0.,comparison,radial_outflow=nothing,spectrum...,
+            supplied_heat,parallel_species_work,alpha_work=(electron=α.heat_e,ion=α.heat_i))
+    end
+    out=zeros(eltype(pop),7)
+    out_E=zero(out)
+    face=hasproperty(s,:radial_moments) ? s.radial_moments : nothing
+    measured=face===nothing ? nothing : closed_radial_outflow!(pop,g,face,dt)
+    Qi=Qe=unit
+    if measured===nothing
+        for k in (1,2,3,5,6,7)
+            Qi+=cool!(view(pop,:,k),g,s.ion_cooling*dt)
+        end
+        Qe=cool!(p,g,s.electron_cooling*dt)
+    else
+        for (j,k) in enumerate(face.columns)
+            out[k]=measured.counts[j]
+            out_E[k]=measured.energies[j]
+        end
+        Qe=out_E[4]
+    end
     ni=sum(view(pop,:,1:2))
     ti=(2/3)*energy_moment(g,pop[:,1:2])/ni
     te=(2/3)*sum(g.energy.*p)/sum(p)
-    vel=sqrt((ti+te)*keV_J/g.fuel.effective_mass_kg)
-    pref=density_unit*e_C^4/(12π^1.5*SI.SI_VACUUM_PERMITTIVITY_F_M^2*
-        sqrt(g.fuel.effective_mass_kg)*(ti*keV_J)^1.5)
-    remaining=ni
-    for _ in 1:30
-        lnΛ=23-log(sqrt(2remaining*density_unit/1e6)/(1000ti)^1.5)
-        ν=pref*remaining*lnΛ
-        transit=1+ν*s.half_length/vel
-        rate=s.transport.loss_cone*ν/transit+s.particle_rate
-        derivative=s.transport.loss_cone*pref*(lnΛ-0.5)/transit^2
-        delta=(remaining*(1+dt*rate)-ni)/(1+dt*(rate+remaining*derivative))
-        remaining-=delta
-        abs(delta)<2e-14*real(ni) && break
+    open_face=face!==nothing && get(face,:open_parallel,false)
+    escape_rate=if measured===nothing
+        mirror_escape_rate(ni,ti,te,s,dt)
+    elseif open_face && s.transport.loss_cone>0
+        mirror_escape_rate(ni,ti,te,s,dt;radial_rate=0.)
+    else
+        zero(ti)
     end
-    escape_rate=(ni/remaining-1)/dt
-    real(escape_rate)>0 || error("net mirror outflow reversed")
-    out=zeros(eltype(pop),7)
-    out_E=similar(out)
     # Pump speed is the thermal effusion flux through a variable 20 cm² port.
     # Ion mass sets species selectivity; returned wall particles stay in inventory.
-    for k in (1,2,3,5,6,7)
-        pumping=0.002x[3]*sqrt(ti*keV_J/(2π*masses[k]))/s.volume
+    pumped_species=measured===nothing || open_face ? (1,2,3,5,6,7) : (3,5,6,7)
+    passing_fuel=zero(ti)
+    funded=open_face && get(something(get(face,:directional_exchange,nothing),(;)),:axial_funding,false)
+    passing_N=funded ? zeros(eltype(pop),3) : nothing
+    passing_E=funded ? zeros(eltype(pop),3) : nothing
+    for k in pumped_species
+        pumping=(hasproperty(s,:pump_area_m2) ? s.pump_area_m2 : 0.002)*x[3]*sqrt(ti*keV_J/(2π*masses[k]))/s.volume
         rate = k<=2 ? escape_rate : k==3 ? 0.12escape_rate+pumping : 0.6escape_rate+pumping
         fraction=dt*rate/(1+dt*rate)
-        out[k]=sum(pop[:,k])*fraction
-        out_E[k]=sum(g.energy.*pop[:,k])*fraction
+        removed=sum(pop[:,k])*fraction
+        k<=2 && (passing_fuel+=removed)
+        out[k]+=removed
+        removed_energy=sum(g.energy.*pop[:,k])*fraction
+        out_E[k]+=removed_energy
+        if funded && k<=2
+            passing_N[k]=removed;passing_E[k]=removed_energy
+        end
         pop[:,k].*=(1-fraction)
     end
     fuel_out=out[1]+out[2]
     exhaust_charge=2out[3]+sum(charge_numbers[k]*out[k] for k in 5:7)
     e_mean=sum(g.energy.*p)/sum(p)
-    p.*=1-(fuel_out+exhaust_charge)/sum(p)
+    if funded
+        passing_N[3]=passing_fuel;passing_E[3]=passing_fuel*e_mean
+        incoming=face.directional_exchange.inward
+        unit_rate=s.volume*density_unit/dt
+        supply_s=real.(passing_N).*unit_rate
+        supply_W=real.(passing_E).*(unit_rate*keV_J)
+        debit_s=vec(sum(incoming;dims=1)).*(s.volume*density_unit)
+        debit_W=(incoming'*g.energy).*(s.volume*density_unit*keV_J)
+        all(debit_s.<=supply_s) && all(debit_W.<=supply_W) || throw(DomainError(
+            (;supply_s,supply_W,debit_s,debit_W),"gross return exceeds same-step axial replenishment"))
+        measured=merge(measured,(;axial_funding=(;supply_s,supply_W,debit_s,debit_W)))
+    end
+    electron_exhaust=exhaust_charge+passing_fuel
+    real(electron_exhaust)<=real(sum(p)) || throw(DomainError(electron_exhaust,"electron exhaust exceeds donor inventory"))
+    p.*=1-electron_exhaust/sum(p)
     pump_E=out_E[3]+sum(out_E[5:7])+exhaust_charge*e_mean+
         W_ionization_keV*sum(charge_numbers[k]*out[k] for k in 5:7)
     pump_W=sum(out[5:7])
     record!(book,"ash_and_impurity_exhaust",port(0,0,-out[3],-pump_W,-4out[3]-184pump_W,-exhaust_charge,-pump_E))
     record!(book,"exhaust_electron_charge",port(0,0,0,0,0,exhaust_charge,0))
-    Qe+=fuel_out*e_mean
+    out[4]+=passing_fuel
+    Qe+=passing_fuel*e_mean
     Qi+=out_E[1]+out_E[2]
+    if open_face && hasproperty(face,:wall_conductive_W)
+        # The spectral outflow above debited total energy. Split its
+        # measured heat and advected energy between the two receivers.
+        wall=face.wall_conductive_W
+        factor=dt/(s.volume*density_unit*keV_J)
+        ion=passive_wall_partition(Qi,factor*wall.ion)
+        electron=passive_wall_partition(Qe,factor*wall.electron)
+        Qi,Qe=ion.downstream,electron.downstream
+        for (name,loss) in (("ion_radial_loss",ion.absorbed),("electron_radial_loss",electron.absorbed))
+            isfinite(loss) && real(loss)>=0 || throw(DomainError(loss,"a passive wall cannot supply inward conductive heat"))
+            record!(book,name,port(0,0,0,0,0,0,-loss))
+            domains===nothing || record!(first(domains),name,[0,0,-loss])
+        end
+    end
     # Gas rate is controlled continuously from the attached operating point.
-    puff=1+20000x[2]^2
+    puff=burn_neutral_puff(x,shell_feed)
+    if open_face
+        real(fuel_out)>0 && real(Qe)>0 && real(Qi)>0 ||
+            throw(DomainError((;fuel_out,Qe,Qi),"combined passing and radial streams cannot sustain the downstream SOL"))
+        all(real(out[k]+r*puff*dt)>=0 for (k,r) in ((1,d_fraction),(2,1-d_fraction))) ||
+            throw(DomainError(out[1:2],"combined streams exhaust an isotope in the SOL"))
+    end
     expansion=1+16x[4]
     edge=solve_sol(fuel_out/dt,Qe/dt,Qi/dt,puff,expansion,s.volume,s.area0,s.sol_cells;previous=edge0,
         fuel_mass_kg=g.fuel.effective_mass_kg)
+    sol_isotopes=sol_isotope_transport(edge,out[1:2]./dt,puff,d_fraction)
     fraction_D=(out[1]+d_fraction*puff*dt)/(fuel_out+puff*dt)
     gas=puff*dt
     record!(book,"edge_neutral_gas",port(gas*d_fraction,gas*(1-d_fraction),0,0,fuel_mass*gas,0,0.001gas))
     record!(book,"incoming_ionization_enthalpy",port(0,0,0,0,0,0,0.0136fuel_out))
+    if !iszero(edge.impurity_radiated)
+        record!(book,"sol_impurity_line_radiation",port(0,0,0,0,0,0,-dt*edge.impurity_radiated))
+    end
     for (name,count,Eout) in (("target_heat",0,edge.target_heat),("surface_binding_work",0,edge.surface_work),
-            ("neutral_excitation_photons",0,edge.radiated),("cx_neutrals",edge.cx,edge.cx_energy-edge.wall_cx),
+            ("neutral_excitation_photons",0,edge.radiated-edge.impurity_radiated-edge.capture_photons),
+            ("recombination_photons",0,edge.capture_photons),("cx_neutrals",edge.cx,edge.cx_energy-edge.wall_cx),
             ("neutral_pump",edge.pumped+edge.cold_escape,0.001*(edge.pumped+edge.cold_escape)))
-        d,t = dt*count*fraction_D,dt*count*(1-fraction_D)
+        stream=name=="neutral_pump" ? sol_isotopes.pumped.+sol_isotopes.cold_escape :
+            name=="cx_neutrals" ? sol_isotopes.cx : (zero(count),zero(count))
+        d,t = dt*stream[1],dt*stream[2]
         record!(book,name,port(-d,-t,0,0,-2d-3t,0,-Eout*dt))
     end
     # An isotropic eroded neutral must survive the edge column to enter the core.
@@ -455,30 +1050,20 @@ function core_step!(pop,fast,s,x,edge0,book,dt;compare=false,domains=nothing)
     minimum(real,pop)>=0 || throw(DomainError(dt,"negative core reservoir"))
     if domains!==nothing
         core,fast_book,sol=domains
-        record!(core,"fuel", [fuel_mass*fuel,0,feed_energy])
-        record!(core,"heating", [0,0,heat])
-        record!(core,"D_T_burn", [-5events,-2events,-reactant_energy])
-        record!(core,"alpha_deposition", [4α.ash,2α.ash,α.ash_energy+α.heat_e+α.heat_i])
-        record!(core,"return_current_electrons", [0,2α.lost_n,-wall_e])
-        record!(core,"photons", [0,0,-radiation])
-        record!(core,"fuel_to_SOL", [-2out[1]-3out[2],0,-Qe-Qi])
+        record!(core,"fuel_to_SOL", [-2out[1]-3out[2],out[4]-fuel_out,-Qe-Qi])
         record!(core,"pumped_ash_and_W", [-4out[3]-184pump_W,0,-pump_E])
         record!(core,"wall_return", [184returned,0,Ein])
-        record!(fast_book,"birth", [4events,2events,events*α.birth_E])
-        record!(fast_book,"wall", [-4α.lost_n,-2α.lost_n,-α.lost_E])
-        record!(fast_book,"thermalization", [-4α.ash,-2α.ash,-α.ash_energy])
-        record!(fast_book,"work_on_thermal_species", [0,0,-α.heat_e-α.heat_i])
-        A=3-fraction_D
+        baryons(v)=dt*(2v[1]+3v[2])
         ion_exit=last(edge.flux)*dt
         sh=bohm_sheath(edge.target_eV,edge.ion_target_eV;mass=g.fuel.effective_mass_kg)
         record!(sol,"core_ions", [2out[1]+3out[2],fuel_out,Qi])
-        record!(sol,"core_electrons", [0,-fuel_out,Qe])
+        record!(sol,"core_electrons", [0,-out[4],Qe])
         record!(sol,"upstream_ionization_enthalpy", [0,0,0.0136fuel_out])
         record!(sol,"gas_in", [fuel_mass*gas,0,0.001gas])
-        record!(sol,"recycled_wall_neutrals", [A*(ion_exit-dt*edge.pumped),0,0])
-        record!(sol,"incident_wall_ions", [-A*ion_exit,-ion_exit,0])
+        record!(sol,"recycled_wall_neutrals", [baryons(sol_isotopes.recycled),0,0])
+        record!(sol,"incident_wall_ions", [-baryons(sol_isotopes.target_incident),-ion_exit,0])
         record!(sol,"incident_wall_electrons", [0,ion_exit*sh.electron_to_ion_flux,0])
-        record!(sol,"escaping_neutrals", [-A*dt*(edge.cold_escape+edge.cx),0,
+        record!(sol,"escaping_neutrals", [-baryons(sol_isotopes.cold_escape.+sol_isotopes.cx),0,
             -dt*((edge.cx_energy-edge.wall_cx)+0.001*(edge.pumped+edge.cold_escape))])
         record!(sol,"wall_heat", [0,0,-dt*edge.target_heat])
         record!(sol,"sputter_binding", [0,0,-dt*edge.surface_work])
@@ -488,7 +1073,7 @@ function core_step!(pop,fast,s,x,edge0,book,dt;compare=false,domains=nothing)
     fusion=events*(Qalpha+Qneutron)/dt
     scale_MW=s.volume*density_unit*keV_J/1e6
     # Work to dissociate/ionize returned sputter, fuel, transport gas and run the pump.
-    service = feed_energy/dt + 0.020puff + 0.02fuel/dt + (out[3]+pump_W)/dt*(4+12x[3]^2) +
+    service = (feed_energy+gas_heat+beam_draw)/dt + 0.020puff + (bound_feed ? zero(fuel) : 0.02fuel/dt) + (out[3]+pump_W)/dt*(4+12x[3]^2) +
         charge/dt*W_ionization_keV + 0.2*(expansion-1)^2 + 2x[3]^2
     ash=n[3]/sum(n[[1,2,3]])
     impurity=sum(n[5:7])/sum(n[[1,2,3,5,6,7]])
@@ -499,11 +1084,11 @@ function core_step!(pop,fast,s,x,edge0,book,dt;compare=false,domains=nothing)
         core_heater_MW=heat/dt*scale_MW,fuel_and_services_MW=service*scale_MW,
         alpha_e_MW=α.heat_e/dt*scale_MW,alpha_i_MW=α.heat_i/dt*scale_MW,thermalized_He4_s=α.ash*s.volume*density_unit/dt,
         neutron_MW=neutron/dt*scale_MW,line_and_brems_MW=radiation/dt*scale_MW)
-    fast_error=max(abs(real(fast_energy_error))/max(real(old_fast+events*α.birth_E),1e-30),
-        abs(real(fast_n_error))/max(real(old_fast_n+events),1e-30))
-    sol_error=max(abs(real(edge.number_error))/real(puff+fuel_out/dt),
+    isotope_error=max(maximum(abs,real.(sol_isotopes.hot_error)),maximum(abs,real.(sol_isotopes.cold_error)))
+    sol_error=max(isotope_error/real(puff+fuel_out/dt),abs(real(edge.number_error))/real(puff+fuel_out/dt),
         abs(real(edge.power_out-edge.power_in))/real(edge.power_in))
-    (;edge,metrics,fast_error,sol_error,comparison)
+    (;edge,metrics,fast_error,sol_error,comparison,radial_outflow=measured,sol_deuterium_fraction=fraction_D,sol_isotopes,spectrum...,
+        supplied_heat,parallel_species_work,alpha_work=(electron=α.heat_e,ion=α.heat_i))
 end
 
 function balance_rows(initial,final,book,s,quantities,units,factors)

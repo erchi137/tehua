@@ -1,11 +1,12 @@
 # Shared shell and Maxwellian collision closures. All argument values are in SI.
 const _PLASMA_SHELL_RATES = (:shell_thermal_conductance, :shell_outer_loss,
     :plasma_spitzer_exchange, :plasma_minimum_coulomb_log, :energetic_ion_electron_heating, :energetic_ion_ion_heating,
-    :energetic_ion_downscatter, :optically_thin_impurity_lines, :shell_inventory_relaxation_flux,
+    :energetic_ion_downscatter, :optically_thin_impurity_lines, :density_impurity_lines, :shell_inventory_relaxation_flux,
     :shear_suppressed_diffusivity, :shell_reversal_diagnostic, :shell_boltzmann_transmission,
     :shell_toroidal_diagnostic, :shell_toroidal_3d_diagnostic, :shell_toroidal_vacuum_diagnostic,:shell_ray_peak,:critical_gradient_diffusivity,:shell_q_profile,
-    :shell_sol_fraction, :shell_sol_state_for_fraction, :shell_synchrotron, :shell_gas_dynamic_collisionality, :shell_spitzer_heating,
-    :shell_pitch_scattering_loss, :shell_pitch_scattering_collisionality, :shell_checked_fraction, :shell_periodic_envelope, :shell_coaxial_inductance,
+    :shell_recycled_sol,:shell_recycled_loss,:shell_reactive_sol, :shell_reactive_loss, :shell_density_sol, :shell_sol_fraction, :shell_sol_state_for_fraction, :shell_hydrogen_sol, :shell_hydrogen_loss, :shell_synchrotron, :shell_gas_dynamic_collisionality, :shell_spitzer_heating,
+    :shell_pitch_scattering_loss, :shell_pitch_scattering_collisionality, :shell_checked_fraction, :shell_periodic_envelope, :shell_coaxial_inductance, :shell_coaxial_gradient, :shell_buffer_discharge,
+    :shell_adiabatic_gradient, :shell_pulse_mean, :shell_cycle_duty, :shell_neutral_ion_frequency, :shell_neutral_cx_frequency,
     :shell_electron_neoclassical_diffusivity, :shell_sudo_density_ratio, :shell_mercier_minimum,
     :magnet_nb3sn_critical_density, :magnet_rebco_critical_density,
     :shell_normalized_log_gradient, :shell_magnetic_shear,:shell_ion_collisionality)
@@ -22,7 +23,31 @@ end
 rebco_critical_density(field,temperature,jref,Bref,exponent,Tref,Tscale)=
     jref*(field/Bref)^(-exponent)*exp(-(temperature-Tref)/Tscale)
 
+# Maxwellian H I electron-impact ionization, Voronov (1997), Table 1.
+# The same H fit is used for D and T. This only describes the mobile
+# population in the outer cell, not a molecular or excited-state model.
+function shell_neutral_ion_frequency(temperature_K,density_m3,Tmin,Tmax,nmin,nmax)
+    Te=last(temperature_K)*SI_BOLTZMANN_J_K/SI_ELEMENTARY_CHARGE_C
+    ne=last(density_m3)
+    all(isfinite,(Te,ne,Tmin,Tmax,nmin,nmax)) && 0<Tmin<=last(temperature_K)<=Tmax &&
+        1<=Te<=2e4 && 0<nmin<=ne<=nmax ||
+        throw(DomainError((Te,ne),"outer neutral ionization outside declared domain"))
+    u=13.6/Te
+    ne*2.91e-14*u^0.39*exp(-u)/(.232+u)
+end
+
+function shell_neutral_cx_frequency(T,n,mass)
+    energy=1.5SI_BOLTZMANN_J_K*last(T)
+    isfinite(last(n)) && last(n)>=0 && isfinite(mass) && mass>0 ||
+        throw(DomainError((last(n),mass),"invalid outer charge-exchange donor"))
+    sigma=hydrogen_resonant_cx_cross_section_m2(energy/(1e3SI_ELEMENTARY_CHARGE_C*mass))
+    last(n)*sigma*sqrt(2energy/(mass*1.66053906660e-27))
+end
+
 function _plasma_shell_rate_signature(op)
+    op == :shell_neutral_cx_frequency && return (("K","1/m^3","1"),(:cells,:cells,:global),"1/s",:scalar,0)
+    op == :shell_neutral_ion_frequency && return (("K","1/m^3","K","K","1/m^3","1/m^3"),
+        (:cells,:cells,:global,:global,:global,:global),"1/s",:scalar,0)
     op==:shell_normalized_log_gradient &&
         return (("1","m","m"),(:cells,:cells,:global),"1",:cells,1)
     op==:shell_magnetic_shear && return (("1","m"),(:cells,:cells),"1",:cells,1)
@@ -38,6 +63,11 @@ function _plasma_shell_rate_signature(op)
     op == :shell_mercier_minimum &&
         return (("Pa","m","1","m/Pa","m^2/Pa^2","Pa/m","Pa/m"),ntuple(_->:cells,7),"1",:scalar,0)
     op == :shell_periodic_envelope && return (("s","s"),(:global,:global),"1",:scalar,0)
+    op == :shell_cycle_duty && return (ntuple(_->"s",5),ntuple(_->:global,5),"1",:scalar,0)
+    op == :shell_adiabatic_gradient && return (("m","m"),(:global,:global),"1/m",:scalar,0)
+    op == :shell_pulse_mean && return (("s","s","s"),ntuple(_->:global,3),"1",:scalar,0)
+    op == :shell_buffer_discharge && return (("J","W","s","s"),ntuple(_->:global,4),"W",:scalar,0)
+    op == :shell_coaxial_gradient && return (("m","m","H"),(:global,:global,:global),"H/m",:scalar,0)
     op == :shell_coaxial_inductance && return (("m","m","H"),(:global,:global,:global),"H",:scalar,0)
     op == :shell_checked_fraction && return (("1",),(:global,),"1",:scalar,0)
     op == :shell_synchrotron &&
@@ -54,10 +84,23 @@ function _plasma_shell_rate_signature(op)
             (:cells,:cells,:cells,:cells,:global,:scalar_or_cells,:cells),"W/m^3",:cells,1)
     op == :shell_boltzmann_transmission && return (("1",),(:cells,),"1",:cells,1)
     op == :shell_ray_peak && return (("W/m^3","m^3","1/m^2"),(:cells,:cells,:coefficient_vector),"W/m^2",:scalar,0)
-    if op in (:shell_sol_fraction,:shell_sol_state_for_fraction)
+    if op in (:shell_recycled_sol,:shell_recycled_loss,:shell_reactive_sol,:shell_reactive_loss,:shell_density_sol,:shell_sol_fraction,:shell_sol_state_for_fraction,:shell_hydrogen_sol,:shell_hydrogen_loss)
         units=("1/m^3","W","m","m^2","m^2","1","1/m^3","m^2","1","kg",
             "W/(m K)","K","1","1","K","W*m^3","m^2")
         locations=(:scalar_or_cells,ntuple(_->:global,13)...,:table,:table,:global)
+        op==:shell_density_sol && return ((units...,"1/m^3"),(locations...,:table),"1",:scalar,0)
+        if op in (:shell_recycled_sol,:shell_recycled_loss)
+            return ((units...,"K","K","1/m^3","1/m^3","1/m^3","m^3/s","1","1/m^3","1/s","1","1"),
+                (locations...,ntuple(_->:global,7)...,:table,:global,:global,:global),"1",:scalar,0)
+        end
+        if op in (:shell_reactive_sol,:shell_reactive_loss)
+            return ((units...,"K","K","1/m^3","1/m^3","1/m^3","m^3/s","1","1/m^3"),
+                (locations...,ntuple(_->:global,7)...,:table),"1",:scalar,0)
+        end
+        if op in (:shell_hydrogen_sol,:shell_hydrogen_loss)
+            return ((units...,"K","K","1/m^3","1/m^3","1/m^3","m^3/s","1"),
+                (locations...,ntuple(_->:global,7)...),"1",:scalar,0)
+        end
         return op==:shell_sol_fraction ? (units,locations,"1",:scalar,0) :
             ((units...,"1"),(locations...,:global),"1",:scalar,0)
     end
@@ -79,6 +122,9 @@ function _plasma_shell_rate_signature(op)
         return (("W/(m K)", "K", "m^3", "1/m", "K"), (:cells,:cells,:cells,:global,:global), "W/m^3", :cells, 1)
     op == :energetic_ion_downscatter &&
         return (("W/m^3", "W/m^3", "J", "J"), (:cells,:cells,:global,:global), "W/m^3", :cells, 1)
+    op == :density_impurity_lines &&
+        return (("K","1/m^3","1/m^3","K","W*m^3","1/m^3"),
+            (:cells,:cells,:cells,:table,:table,:table),"W/m^3",:cells,1)
     op == :optically_thin_impurity_lines &&
         return (("K", "1/m^3", "1/m^3", "K", "W*m^3"),
             (:cells,:cells,:cells,:table,:table), "W/m^3", :cells, 1)
@@ -123,6 +169,11 @@ function _plasma_shell_rate_type(node,args,context)
         end
         shape
     end
+    if node.op in (:shell_density_sol,:density_impurity_lines,:shell_recycled_sol,:shell_recycled_loss,:shell_reactive_sol,:shell_reactive_loss)
+        t,l,n=node.op==:density_impurity_lines ? (4,5,6) : (15,16,node.op==:shell_density_sol ? 18 : 25)
+        count(i)=only(shapes[i].component_extents)
+        count(l)==count(t)*count(n) || throw(DimensionMismatch("$context needs one coefficient per density and temperature"))
+    end
     cell = first(shapes)
     all(s->s.location!=:cells || s==cell,shapes) ||
         throw(DimensionMismatch("$context needs identical cell grids"))
@@ -147,10 +198,47 @@ function _plasma_shell_rate(node,args)
         sudo_density_ratio(a...)
     elseif node.op == :shell_mercier_minimum
         local_mercier_minimum(a...)
+    elseif node.op == :shell_neutral_cx_frequency
+        shell_neutral_cx_frequency(a...)
+    elseif node.op == :shell_neutral_ion_frequency
+        shell_neutral_ion_frequency(a...)
+    elseif node.op == :shell_cycle_duty
+        time,t1,t2,t3,period=a
+        all(isfinite,a) && 0<=time && 0<t1<t2<t3<period ||
+            throw(DomainError(a,"nonmonotone RF phase clock"))
+        t=mod(time,period)
+        t<t1 ? t/t1 : t<t2 ? one(t) : t<t3 ? (t3-t)/(t3-t2) : zero(t)
     elseif node.op == :shell_periodic_envelope
         time,period=a
         isfinite(time) && isfinite(period) && period>0 || throw(DomainError(period,"pulse period must be positive"))
         sinpi(mod(time,period)/period)^2
+    elseif node.op == :shell_adiabatic_gradient
+        # U * V^(γ-1) is constant for a monatomic adiabatic step.
+        # In a cylinder V ∝ r². Divide the exact expansion work by
+        # the terminal energy and signed displacement for both species.
+        r,dr=a
+        r>0 && r-dr>0 || throw(DomainError(r,"nonpositive plasma radius"))
+        iszero(dr) ? (4/3)/r : expm1((4/3)*log1p(dr/(r-dr)))/dr
+    elseif node.op == :shell_pulse_mean
+        t,period,dt=a
+        all(isfinite,a) && 0<=dt<=t && period>0 || throw(DomainError(a,"invalid pulse interval"))
+        h=dt/period
+        z=abs2(π*h)
+        small=h<1e-3 ? z*evalpoly(z,(1/6,-1/120,1/5040,-1/362880)) : 1-sinc(h)
+        small/2+sinc(h)*sinpi(mod(t-dt/2,period)/period)^2
+    elseif node.op == :shell_buffer_discharge
+        # Mean discharge under a constant step-average charging power.
+        # Integrate the exponential, resolving even dt ≪ relaxation time.
+        initial,charge,dt,tau=a
+        dt>=0 && tau>0 && all(isfinite,a) || throw(DomainError(a,"invalid buffer clock or input"))
+        h=dt/tau
+        g=iszero(h) ? 1. : -expm1(-h)/h
+        fresh=h<1e-4 ? h*evalpoly(h,(1/2,-1/6,1/24,-1/120,1/720)) : 1-g
+        g*(initial/tau)+fresh*charge
+    elseif node.op == :shell_coaxial_gradient
+        r,dr,K=a
+        r>0 && r-dr>0 && K>0 || throw(DomainError(r,"nonpositive coaxial radius or inductance scale"))
+        iszero(dr) ? -K/r : -K*log1p(dr/(r-dr))/dr
     elseif node.op == :shell_coaxial_inductance
         coaxial_inductance(a...)
     elseif node.op == :shell_checked_fraction
@@ -200,6 +288,8 @@ function _plasma_shell_rate(node,args)
         result
     elseif node.op == :energetic_ion_downscatter
         _energetic_ion_downscatter(a...)
+    elseif node.op == :density_impurity_lines
+        _density_impurity_lines(a...)
     elseif node.op == :optically_thin_impurity_lines
         _optically_thin_impurity_lines(a...)
     elseif node.op == :shell_inventory_relaxation_flux
@@ -449,7 +539,39 @@ The cold target and ground-state approximation need separate validation
 before application to a measured beam distribution in mixed neutrals.
 """
 function hydrogen_resonant_cx_cross_section_m2(energy_keV_per_u::Real)
-    E=Float64(energy_keV_per_u)
+    E=energy_keV_per_u
     isfinite(E) && 1e-4<=E<=2e3 || throw(ArgumentError("charge exchange fit outside 0.1 eV/u to 2 MeV/u"))
     1e-20*3.2345*log(235.88/E+2.3713)/(1+0.038371*E+3.8068e-6*E^3.5+1.1832e-10*E^5.4)
+end
+
+# Density-major rows, temperature varying fastest. No extension of the
+# table even when the impurity abundance vanishes at an out-of-domain point.
+function density_line_table(T,L,n)
+    valid(x)=x isa Real && !(x isa Bool) && isfinite(x) && x>0
+    for axis in (T,n)
+        length(axis)>=2 && all(valid,axis) && all(>(0),diff(axis)) && all(>(0),diff(log.(axis))) ||
+            throw(ArgumentError("line table requires strictly increasing positive T and n"))
+    end
+    length(L)==length(T)*length(n) && all(valid,L) ||
+        throw(ArgumentError("invalid density-major line coefficients"))
+    (;T,n,z=reshape(log.(L),length(T),length(n)))
+end
+
+function density_line_value(t,n,table)
+    function coordinate(axis,x)
+        # The sheath Jacobian perturbs the accepted real coordinate.
+        first(axis)<=real(x)<=last(axis) || throw(DomainError(x,"outside line table"))
+        local i=min(searchsortedlast(axis,real(x)),length(axis)-1)
+        i,log1p((x-axis[i])/axis[i])/log1p((axis[i+1]-axis[i])/axis[i])
+    end
+    i,u=coordinate(table.T,t)
+    j,v=coordinate(table.n,n)
+    z=table.z
+    exp((1-v)*((1-u)*z[i,j]+u*z[i+1,j])+v*((1-u)*z[i,j+1]+u*z[i+1,j+1]))
+end
+
+function _density_impurity_lines(temperature,electrons,impurity,T,L,n)
+    table=density_line_table(T,L,n)
+    all(x->isfinite(x) && x>=0,impurity) || throw(DomainError(impurity,"invalid impurity density"))
+    map((t,ne,nz)->ne*nz*density_line_value(t,ne,table),temperature,electrons,impurity)
 end

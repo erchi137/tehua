@@ -103,7 +103,7 @@ end
 """Translate actual semantic states and return the common evaluated trajectory."""
 function _semantic_shared_reassessment(compilation::SemanticCompilation,start::Evaluation,
         trajectory::AbstractVector{<:LawSolveResult};reconstruction_tolerance::Real=1e-3,
-        initial_rate_known::Bool=true)
+        initial_rate_known::Bool=true,stability_duration_s=nothing)
     shared,mapping=_shared_semantic_compilation(compilation)
     if shared === compilation
         initial=start;steps=trajectory
@@ -117,15 +117,15 @@ function _semantic_shared_reassessment(compilation::SemanticCompilation,start::E
                 ev.residual,ev,step.failure,step.trace,step.step_method))
         end
     end
-    report=semantic_conserved_report(shared,initial,steps;initial_rate_known)
+    report=semantic_conserved_report(shared,initial,steps;initial_rate_known,stability_duration_s)
     (report=report,compilation=shared,start=initial,trajectory=steps)
 end
 
 """Evaluate semantic models through declared contributions; reference is optional."""
 function evaluate(compilation::SemanticCompilation,start::Evaluation,
                   trajectory::AbstractVector{<:LawSolveResult},reference::AbstractDict=Dict{String,Any}();
-                  reconstruction_tolerance::Real=1e-3,initial_rate_known::Bool=true)
-    converted=_semantic_shared_reassessment(compilation,start,trajectory;reconstruction_tolerance,initial_rate_known)
+                  reconstruction_tolerance::Real=1e-3,initial_rate_known::Bool=true,stability_duration_s=nothing)
+    converted=_semantic_shared_reassessment(compilation,start,trajectory;reconstruction_tolerance,initial_rate_known,stability_duration_s)
     report=converted.report;shared=converted.compilation;initial=converted.start;steps=converted.trajectory
     isempty(reference) || semantic_apply_compatible_reference!(report,shared,initial,steps,reference)
     report

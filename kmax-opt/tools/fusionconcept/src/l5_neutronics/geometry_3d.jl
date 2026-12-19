@@ -19,7 +19,10 @@ struct Triangle3
     v::Point3
     lo::Point3
     hi::Point3
+    area_tol::Float64
 end
+
+Triangle3(a,u,v,lo,hi)=Triangle3(a,u,v,lo,hi,16eps(Float64)*norm3(u)*norm3(v))
 
 function Triangle3(a,b,c)
     p,q,r=point3(a),point3(b),point3(c)
@@ -112,42 +115,88 @@ function ray_box(node,origin,direction,limit)
     far>=0
 end
 
-function ray_triangle(tri,origin,direction)
-    p=cross3(direction,tri.v); determinant=dot3(tri.u,p)
-    abs(determinant)>16eps(Float64)*norm3(tri.u)*norm3(tri.v) || return Inf
-    t=sub3(origin,tri.a); u=dot3(t,p)/determinant
-    -16eps(Float64)<=u<=1+16eps(Float64) || return Inf
-    q=cross3(t,tri.u);v=dot3(direction,q)/determinant
-    v>=-16eps(Float64) && u+v<=1+16eps(Float64) || return Inf
-    dot3(tri.v,q)/determinant
+function ray_box(node,origin,direction,inv_d,limit)
+    near,far=0.0,Float64(limit)
+    guard=8eps(Float64)
+    for i in 1:3
+        if iszero(direction[i])
+            node.lo[i]<=origin[i]<=node.hi[i] || return false
+        else
+            a=(node.lo[i]-origin[i])*inv_d[i]
+            b=(node.hi[i]-origin[i])*inv_d[i]
+            if !isfinite(a) || !isfinite(b) || abs(inv_d[i])<floatmin(Float64)
+                return ray_box(node,origin,direction,limit)
+            end
+            near=max(near,min(a,b));far=min(far,max(a,b))
+            # Confirm borderline slabs with the original rounded divisions.
+            abs(near-far)<=guard*max(abs(near),abs(far),floatmin(Float64)) &&
+                return ray_box(node,origin,direction,limit)
+            near<=far || return false
+        end
+    end
+    far>=0
 end
+
+function ray_triangle_hit(tri,origin,direction,track)
+    p=cross3(direction,tri.v); determinant=dot3(tri.u,p)
+    abs(determinant)>tri.area_tol || return (Inf,Int8(2))
+    t=sub3(origin,tri.a); u=dot3(t,p)/determinant
+    -16eps(Float64)<=u<=1+16eps(Float64) || return (Inf,Int8(0))
+    q=cross3(t,tri.u);v=dot3(direction,q)/determinant
+    v>=-16eps(Float64) && u+v<=1+16eps(Float64) || return (Inf,Int8(0))
+    t_hit=dot3(tri.v,q)/determinant
+    track || return (t_hit,Int8(0))
+    edge_tol=128eps(Float64)
+    orientation=min(u,v,1-(u+v))<=edge_tol ? Int8(0) : Int8(determinant>0 ? 1 : -1)
+    (t_hit,orientation)
+end
+
+ray_triangle(tri,origin,direction)=first(ray_triangle_hit(tri,origin,direction,false))
 
 point_in_box(point,node)=all(i->node.lo[i]<=point[i]<=node.hi[i],1:3)
 
 const RaySegment = NamedTuple{(:start_m,:end_m,:region),Tuple{Float64,Float64,Int}}
+const FlightCrossing = Tuple{Float64,Int,Int8}
 
 struct RayWorkspace
     stack::Vector{Int}
     hits::Vector{Float64}
     points::Vector{Float64}
     segments::Vector{RaySegment}
+    crossings::Vector{FlightCrossing}
+    membership::Vector{Int8}
 end
-RayWorkspace()=RayWorkspace(Int[],Float64[],Float64[],RaySegment[])
+RayWorkspace()=RayWorkspace(Int[],Float64[],Float64[],RaySegment[],FlightCrossing[],Int8[])
 
 function ray_intersections!(work::RayWorkspace,solid::TriangleSolid,origin,direction;max_distance=Inf)
     x,d=point3(origin),unit3(direction)
     max_distance>0 || throw(ArgumentError("ray limit must be positive"))
+    solid_crossings!(work,solid,x,d,inv.(d),max_distance)
+end
+
+function solid_crossings!(work,solid,x,d,inv_d,max_distance,solid_id::Int=0)
     stack,hits=work.stack,work.hits
     empty!(stack);empty!(hits);push!(stack,1)
     scale=max(norm3(x),norm3(sub3(solid.nodes[1].hi,solid.nodes[1].lo)),floatmin(Float64))
     tolerance=64eps(Float64)*scale
+    track=!iszero(solid_id)
     while !isempty(stack)
         node=solid.nodes[pop!(stack)]
-        ray_box(node,x,d,max_distance) || continue
+        ray_box(node,x,d,inv_d,max_distance) || continue
         if node.left==0
             for k in node.first:node.last
-                t=ray_triangle(solid.triangles[solid.order[k]],x,d)
-                isfinite(t) && tolerance<t<=max_distance && push!(hits,t)
+                tri=solid.triangles[solid.order[k]]
+                t,orientation=ray_triangle_hit(tri,x,d,track)
+                if isfinite(t) && tolerance<t<=max_distance
+                    push!(hits,t)
+                    track && push!(work.crossings,(t,solid_id,orientation))
+                elseif track && isfinite(t) && abs(t)<=tolerance
+                    push!(work.crossings,(0.,solid_id,Int8(0)))
+                elseif track && orientation==2 &&
+                        abs(dot3(sub3(x,tri.a),cross3(tri.u,tri.v)))<=tolerance*tri.area_tol/eps(Float64) &&
+                        ray_box(tri,x,d,inv_d,max_distance)
+                    push!(work.crossings,(0.,solid_id,Int8(0)))
+                end
             end
         else
             push!(stack,node.left,node.right)
@@ -168,11 +217,14 @@ end
 ray_intersections(solid::TriangleSolid,origin,direction;kwargs...)=
     ray_intersections!(RayWorkspace(),solid,origin,direction;kwargs...)
 
+const CONTAINMENT_DIRECTION=unit3((1.0,sqrt(2.0),sqrt(3.0)))
+const CONTAINMENT_INV_DIRECTION=inv.(CONTAINMENT_DIRECTION)
+
 """Point membership away from the surface, using a fixed non-axis-aligned ray."""
 function contains_point(solid::TriangleSolid,point,work::RayWorkspace=RayWorkspace())
     x=point3(point); box=first(solid.nodes)
     point_in_box(x,box) || return false
-    isodd(length(ray_intersections!(work,solid,x,(1.0,sqrt(2.0),sqrt(3.0)))))
+    isodd(length(solid_crossings!(work,solid,x,CONTAINMENT_DIRECTION,CONTAINMENT_INV_DIRECTION,Inf)))
 end
 
 struct MaterialRegion3
@@ -203,9 +255,10 @@ struct TransportGeometry3
         all(r->1<=r.outer<=length(solids) && all(i->1<=i<=length(solids)&&i!=r.outer,r.excluded),regions) ||
             throw(ArgumentError("invalid region boundary or exclusion"))
         roots=[first(s.nodes) for s in solids]
-        solid_tree=bounding_tree(roots)
+        active=sort!(unique([id for r in regions for id in (r.outer,r.excluded...) if id!=world]))
+        solid_tree=bounding_tree(roots[active])
         region_tree=bounding_tree([roots[r.outer] for r in regions])
-        new(collect(solids),collect(regions),world,solid_tree.order,solid_tree.nodes,
+        new(collect(solids),collect(regions),world,active[solid_tree.order],solid_tree.nodes,
             region_tree.order,region_tree.nodes)
     end
 end
@@ -236,41 +289,47 @@ end
 function material_region(geometry::TransportGeometry3,point,work::RayWorkspace=RayWorkspace())
     x=point3(point)
     contains_point(geometry.solids[geometry.world],x,work) || return -1
-    isempty(geometry.region_nodes) ? 0 : material_region_at_node(geometry,1,x,0,work)
+    isempty(geometry.region_nodes) ? 0 :
+        material_region_at_node(geometry,1,x,0,id->contains_point(geometry.solids[id],x,work))
 end
 
-function material_region_at_node(geometry,index,x,match,work)
+function material_region_at_node(geometry,index,x,match,inside)
     node=geometry.region_nodes[index]
     point_in_box(x,node) || return match
     if node.left!=0
-        match=material_region_at_node(geometry,node.left,x,match,work)
-        return material_region_at_node(geometry,node.right,x,match,work)
+        match=material_region_at_node(geometry,node.left,x,match,inside)
+        return material_region_at_node(geometry,node.right,x,match,inside)
     end
     for k in node.first:node.last
         i=geometry.region_order[k]
         region=geometry.regions[i]
-        shell=geometry.solids[region.outer]
-        point_in_box(x,first(shell.nodes)) && contains_point(shell,x,work) || continue
-        any(id->contains_point(geometry.solids[id],x,work),region.excluded) && continue
+        inside(region.outer) || continue
+        any(inside,region.excluded) && continue
         iszero(match) || throw(DomainError(x,"overlapping material regions"))
         match=i
     end
     match
 end
 
-function append_solid_crossings!(points,geometry,index,x,d,intersection_direction,limit,work)
+function append_solid_crossings!(work,geometry,index,x,d,inv_d,limit)
     node=geometry.solid_nodes[index]
-    ray_box(node,x,intersection_direction,limit) || return
+    ray_box(node,x,d,inv_d,limit) || return true
     if node.left!=0
-        append_solid_crossings!(points,geometry,node.left,x,d,intersection_direction,limit,work)
-        append_solid_crossings!(points,geometry,node.right,x,d,intersection_direction,limit,work)
-        return
+        return append_solid_crossings!(work,geometry,node.left,x,d,inv_d,limit) &&
+            append_solid_crossings!(work,geometry,node.right,x,d,inv_d,limit)
     end
     for k in node.first:node.last
-        solid=geometry.solids[geometry.solid_order[k]]
-        ray_box(first(solid.nodes),x,intersection_direction,limit) || continue
-        append!(points,ray_intersections!(work,solid,x,d;max_distance=limit))
+        id=geometry.solid_order[k]
+        solid=geometry.solids[id]
+        ray_box(first(solid.nodes),x,d,inv_d,limit) || continue
+        before=length(work.crossings)
+        hits=solid_crossings!(work,solid,x,d,inv_d,limit,id)
+        # Edge, tangent and coalesced hits have no certified crossing parity.
+        length(work.crossings)-before==length(hits) || return false
+        all(i->!iszero(work.crossings[i][3]),before+1:length(work.crossings)) || return false
+        append!(work.points,hits)
     end
+    true
 end
 
 """Ordered straight-flight intervals, retaining vacuum gaps and real ports."""
@@ -279,15 +338,31 @@ ray_segments(geometry::TransportGeometry3,origin,direction)=ray_segments!(RayWor
 function ray_segments!(work::RayWorkspace,geometry::TransportGeometry3,origin,direction)
     x,d=point3(origin),unit3(direction)
     contains_point(geometry.solids[geometry.world],x,work) || throw(DomainError(x,"ray starts outside the world"))
-    world_hits=ray_intersections!(work,geometry.solids[geometry.world],x,d)
+    # The reference intersects with a second normalization but evaluates
+    # interval midpoints with the first normalized direction.
+    flight=unit3(d)
+    inv_d=inv.(flight)
+    empty!(work.crossings)
+    world_hits=solid_crossings!(work,geometry.solids[geometry.world],x,flight,inv_d,Inf,geometry.world)
     isempty(world_hits) && throw(ArgumentError("no world exit from an interior point"))
     limit=first(world_hits)
+    valid_exit=count(c->c[1]<=limit,work.crossings)==1 &&
+        any(c->c[1]==limit && c[3]==-1,work.crossings)
+    empty!(work.crossings)
     points=work.points
     empty!(points);push!(points,0.0,limit)
-    # The intersection routine normalizes the direction again. Use the same
-    # direction for the root-box rejection so marginal crossings stay intact.
-    intersection_direction=unit3(d)
-    append_solid_crossings!(points,geometry,1,x,d,intersection_direction,limit,work)
+    if valid_exit && (isempty(geometry.solid_nodes) || append_solid_crossings!(work,geometry,1,x,flight,inv_d,limit))
+        sort!(points;alg=QuickSort)
+        sort!(work.crossings;by=first,alg=QuickSort)
+        ray_segments_tracked!(work,geometry,x,d,limit) && return work.segments
+    end
+    # The exceptional path keeps the original cuts, including inactive
+    # surfaces, so even intervals at geometric or floating-point ties agree.
+    empty!(points);push!(points,0.0,limit)
+    for solid in geometry.solids
+        ray_box(first(solid.nodes),x,flight,inv_d,limit) || continue
+        append!(points,solid_crossings!(work,solid,x,flight,inv_d,limit))
+    end
     sort!(points;alg=QuickSort)
     segments=work.segments
     empty!(segments)
@@ -296,14 +371,54 @@ function ray_segments!(work::RayWorkspace,geometry::TransportGeometry3,origin,di
         b-a>64eps(max(abs(a),abs(b),floatmin(Float64))) || continue
         region=material_region(geometry,add3(x,mul3(d,(a+b)/2)),work)
         region>=0 || throw(ArgumentError("world boundary re-entry must be modeled as a separate flight"))
-        if !isempty(segments) && last(segments).region==region
-            previous=pop!(segments)
-            push!(segments,(start_m=previous.start_m,end_m=b,region=region))
-        else
-            push!(segments,(start_m=a,end_m=b,region=region))
-        end
+        append_segment!(segments,a,b,region)
     end
     segments
+end
+
+function append_segment!(segments,a,b,region)
+    if !isempty(segments) && last(segments).region==region
+        a=pop!(segments).start_m
+    end
+    push!(segments,(start_m=a,end_m=b,region=region))
+end
+
+function ray_segments_tracked!(work,geometry,x,d,limit)
+    points,segments,crossings=work.points,work.segments,work.crossings
+    membership=resize!(work.membership,length(geometry.solids))
+    fill!(membership,Int8(-1))
+    empty!(segments)
+    event=1
+    near_surface=512eps(Float64)*max(norm3(x),limit)
+    for i in 2:length(points)
+        a,b=points[i-1],points[i]
+        a==b && continue
+        b-a>near_surface || return false
+        while event<=length(crossings) && crossings[event][1]<=a
+            _,id,orientation=crossings[event]
+            entering=orientation>0
+            membership[id]==entering && return false
+            membership[id]=Int8(entering)
+            event+=1
+        end
+        midpoint=add3(x,mul3(d,(a+b)/2))
+        function inside(id)
+            solid=geometry.solids[id]
+            point_in_box(midpoint,first(solid.nodes)) || return false
+            if membership[id]<0
+                membership[id]=Int8(contains_point(solid,midpoint,work))
+            end
+            membership[id]==1
+        end
+        region=try
+            isempty(geometry.region_nodes) ? 0 : material_region_at_node(geometry,1,midpoint,0,inside)
+        catch error
+            error isa DomainError && error.msg=="overlapping material regions" || rethrow()
+            return false
+        end
+        append_segment!(segments,a,b,region)
+    end
+    true
 end
 
 function box_solid(lo,hi)

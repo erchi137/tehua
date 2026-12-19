@@ -1,5 +1,5 @@
 const _TOROIDAL_DIAGNOSTIC_UNITS=Dict("ballooning_energy"=>"1","vertical_elongation_limit"=>"1",
-    "maximum_ripple_overlap"=>"1")
+    "maximum_ripple_overlap"=>"1","edge_pitch_lower"=>"1","edge_pitch_upper"=>"1")
 
 # Differentiate the local quadratic on the actual cell centres.
 # The two end cells use the nearest three centres without a ghost value.
@@ -121,8 +121,35 @@ function toroidal_equilibrium_diagnostics(a;residual_trial)
     shifts=[profile.shift;last(profile.shift)*(minor-last(references))/(minor-last(radii))]
     edge_bp=LAW_EM_MU0*current*(-expm1((1+a[10])*log1p(-0.95)))/(2π*last(references)*sqrt((1+elongation^2)/2))
     bp=[profile.poloidal_field;edge_bp]
-    segments=prepare_coil_point_field(coils)
-    traced=[trace_toroidal_surface(coils,r,major+d,elongation,b,minor;segments) for (r,d,b) in zip(references,shifts,bp)]
+    # Each field line has independent state. Balance the fine edge trace
+    # against the interior surfaces. Reassemble in the original shell order
+    # and propagate the physical exception, not a wrapped task failure.
+    segments=packed_winding_segments(prepare_coil_point_field(coils))
+    n=length(references)
+    jobs=[(n,4,0.),(n,2,0.),(n,2,π/length(coils))]
+    append!(jobs,[(i,1,0.) for i in eachindex(references)])
+    results=Vector{Any}(undef,length(jobs))
+    function follow(j)
+        i,refinement,toroidal_phase=jobs[j]
+        results[j]=try
+            trace_toroidal_surface(coils,references[i],major+shifts[i],elongation,bp[i],minor;
+                segments,refinement,toroidal_phase)
+        catch err
+            err isa Union{DomainError,ArgumentError} || rethrow()
+            err
+        end
+    end
+    if Threads.nthreads()>1
+        @sync for j in eachindex(jobs)
+            Threads.@spawn follow(j)
+        end
+    else
+        foreach(follow,eachindex(jobs))
+    end
+    for result in results
+        result isa Exception && throw(result)
+    end
+    traced=identity.(results[4:end])
     closed=traced[1:end-1]
     q=getproperty.(closed,:q)
     shear=radii.*radial_profile_derivative(q,radii)./q
@@ -134,7 +161,24 @@ function toroidal_equilibrium_diagnostics(a;residual_trial)
         "connection_length_m"=>getproperty.(closed,:connection_length),"field_ripple"=>ripple,
         "mirror_ratio"=>getproperty.(closed,:mirror_ratio),"curvature_integral"=>getproperty.(closed,:curvature),
         "maximum_ripple_overlap"=>maximum(overlap)))
-    last(traced).q,diag
+    # Recompute the same poloidal crossing with independent toroidal
+    # step sizes. Include the discrepancy of the shifted-surface model
+    # and a launch halfway between coils. These are finite-support bounds
+    # for the prescribed winding and current, not an experimental fit.
+    coarse=last(traced).q
+    fine,medium,other=results[1].q,results[2].q,results[3].q
+    gap=abs(medium-fine)
+    spread=abs(coarse-medium)
+    # Bound the remaining tail conditional on at least first order decay.
+    # Never assign a narrow bound to oscillating or unresolved traces.
+    numerical=gap<=spread/2+64eps(fine) ? gap+64eps(fine) : Inf
+    lower=min(coarse,medium,fine,other,profile.q95)-numerical
+    upper=max(coarse,medium,fine,other,profile.q95)+numerical
+    if isfinite(numerical)
+        diag["edge_pitch_lower"]=max(0.,prevfloat(lower))
+        diag["edge_pitch_upper"]=nextfloat(upper)
+    end
+    coarse,diag
 end
 
 function toroidal_ripple_overlap(q,shear,ripple,radii,field,major,winding_count)
@@ -175,9 +219,52 @@ function decode_toroidal_coils(vertices,counts,currents,cores)
     coils
 end
 
-function toroidal_midplane_ripple(coils,major_radius;segments=prepare_coil_point_field(coils))
+# Structure-of-arrays storage is read-only across concurrent traces.
+# Each integrator owns its scratch columns. The final sum follows wire
+# order exactly, avoiding reassociation near magnetic nulls.
+struct PackedWindingSegments
+    data::Matrix{Float64}
+end
+
+function packed_winding_segments(segments)
+    data=Matrix{Float64}(undef,length(segments),9)
+    for (j,s) in pairs(segments)
+        data[j,:].=(s.origin...,s.axis...,s.length_m,s.radius2,s.factor)
+    end
+    PackedWindingSegments(data)
+end
+
+function winding_sampler(w::PackedWindingSegments)
+    a=w.data
+    flux=Matrix{Float64}(undef,size(a,1),3)
+    function sample(point)
+        x,y,z=point
+        @inbounds @simd for i in axes(a,1)
+            rx,ry,rz=x-a[i,1],y-a[i,2],z-a[i,3]
+            u,v,b=a[i,4],a[i,5],a[i,6]
+            tx,ty,tz=v*rz-b*ry,b*rx-u*rz,u*ry-v*rx
+            ell=a[i,7]
+            t0=u*rx+v*ry+b*rz
+            t1=t0-ell
+            rho2=tx^2+ty^2+tz^2+a[i,8]
+            r0,r1=sqrt(t0^2+rho2),sqrt(t1^2+rho2)
+            gain=a[i,9]*_coil_segment_curl(t0,t1,rho2,r0,r1,ell)
+            flux[i,1]=gain*tx
+            flux[i,2]=gain*ty
+            flux[i,3]=gain*tz
+        end
+        bx=by=bz=0.
+        @inbounds for i in axes(a,1)
+            bx+=flux[i,1];by+=flux[i,2];bz+=flux[i,3]
+        end
+        [bx,by,bz]
+    end
+end
+winding_sampler(segments)=point->coil_point_magnetic_field(segments,point)
+
+function toroidal_midplane_ripple(coils,major_radius;segments=prepare_coil_point_field(coils),field_at=winding_sampler(segments))
     samples=range(0,2π;length=max(65,8length(coils)+1))[1:end-1]
-    magnitude=[norm(coil_point_magnetic_field(segments,(major_radius*cos(φ),major_radius*sin(φ),0.0))) for φ in samples]
+    magnitude=[norm(field_at((major_radius*cos(φ),major_radius*sin(φ),0.0))) for φ in samples]
     lo,hi=extrema(magnitude)
     lo>0 || throw(DomainError(lo,"toroidal winding produces a field null"))
     (hi-lo)/(hi+lo)
@@ -404,15 +491,17 @@ function trace_vacuum_toroidal_surface(r,axis,elongation,minor,launch_angle;segm
 end
 
 function trace_toroidal_surface(coils,r,axis_R,elongation,poloidal_field,minor;
-        segments=prepare_coil_point_field(coils),axis=nothing,launch_angle=0.0)
+        segments=prepare_coil_point_field(coils),axis=nothing,launch_angle=0.0,refinement=1,toroidal_phase=0.)
     if iszero(poloidal_field)
         steps=max(192,24length(coils))
         path=axis===nothing ? trace_vacuum_toroidal_axis(segments,axis_R,minor;steps) : axis
         return trace_vacuum_toroidal_surface(r,path,elongation,minor,launch_angle;segments)
     end
-    point=[axis_R+r,0.0,0.0]
-    ripple=toroidal_midplane_ripple(coils,point[1];segments)
-    field_at(x)=coil_point_magnetic_field(segments,x)
+    refinement isa Integer && refinement>=1 && isfinite(toroidal_phase) ||
+        throw(ArgumentError("invalid trace refinement or launch phase"))
+    point=[(axis_R+r)*cos(toroidal_phase),(axis_R+r)*sin(toroidal_phase),0.0]
+    field_at=winding_sampler(segments)
+    ripple=toroidal_midplane_ripple(coils,axis_R+r;segments,field_at)
     function line_vector(x)
         R=hypot(x[1],x[2])
         R>0 || throw(DomainError(x,"toroidal field line reaches the bore"))
@@ -426,14 +515,15 @@ function trace_toroidal_surface(coils,r,axis_R,elongation,poloidal_field,minor;
         total=vacuum+(sign(bφ)*poloidal_field/norm(tangent))*tangent
         (;derivative=R*total/bφ,θ,B=norm(total),unit=total/norm(total),e_R)
     end
-    dφ=2π/max(64,6length(coils))
+    slices=refinement*max(64,6length(coils))
+    dφ=2π/slices
     previous=line_vector(point)
     θsum=0.0
     length_m=0.0
     connection=NaN
     bend=0.0
     min_B=max_B=previous.B
-    for i in 1:(10*max(64,6length(coils)))
+    for i in 1:10slices
         mid=line_vector(point+(dφ/2)*previous.derivative)
         point+=dφ*mid.derivative
         next=line_vector(point)

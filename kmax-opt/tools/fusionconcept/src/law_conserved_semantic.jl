@@ -88,10 +88,20 @@ const _SEM_EXACT_AST_OPS = (:constant,:add,:subtract,:minimum,:maximum,:multiply
     :sum_components,:dot,:inner,:outer,:cell_integral,:gradient_1d,:uniform_face_average_1d,
     :face_difference,:boundary_cell,:shell_conductive_flux,:shell_divergence)
 
+# Exact analytic applicability-domain predicates evaluated directly on solved states.
+# Constitutive transport, radiation, and equilibrium closures remain excluded.
+const _SEM_EXACT_DOMAIN_PREDICATE_OPS = (:plasma_minimum_coulomb_log,
+    :shell_gas_dynamic_collisionality, :shell_pitch_scattering_collisionality)
+
 function _inline_semantic_model_error(ast,error)
-    isempty(error) && all(node->node.op in _SEM_EXACT_AST_OPS,values(ast)) &&
-        return Dict{String,Any}("status"=>"exact")
-    isempty(error) ? Dict{String,Any}("status"=>"unknown") : error
+    if isempty(error)
+        all(node->node.op in _SEM_EXACT_AST_OPS,values(ast)) &&
+            return Dict{String,Any}("status"=>"exact")
+        all(node->node.op in _SEM_EXACT_AST_OPS || node.op in _SEM_EXACT_DOMAIN_PREDICATE_OPS,values(ast)) &&
+            return Dict{String,Any}("status"=>"analytic_identity")
+        return Dict{String,Any}("status"=>"unknown")
+    end
+    error
 end
 
 # Apply at one process output, upstream of all consumers, including face

@@ -302,14 +302,99 @@ function registered_oracle_record(id::AbstractString)
     reference===nothing && card_fail("oracle_provenance","unknown oracle $id")
     if haskey(reference,"code_path")
         path=joinpath(root,reference["code_path"])
-        actual=card_sha(replace(read(path,String),"\r\n"=>"\n"))
+        dependencies=get(reference,"code_dependencies",String[])
+        actual=if isempty(dependencies)
+            card_content_digest(read(path))
+        else
+            files=sort([reference["code_path"];dependencies])
+            allunique(files) || card_fail("oracle_provenance","duplicate implementation file for $id")
+            card_sha(join((p*"="*card_content_digest(read(joinpath(root,p))) for p in files),"\n"))
+        end
         actual==reference["code_sha256"] || card_fail("oracle_provenance","L5 implementation digest differs for $id")
     end
     keys=("version","code_sha256","physics_basis","benchmark_sources","benchmark_summary")
     Dict{String,Any}("id"=>id,(k=>reference[k] for k in keys)...)
 end
 
-function validate_oracle_provenance(raw;published_attachment=false)
+# The registry pins a full reference (or engineering proof). Its external
+# receipt repeats the reference except for the receipt's own byte digest.
+const ORACLE_ORIGINALS_ROOT=normpath(joinpath(@__DIR__,"..","models","oracles"))
+
+function independent_file(root,path)
+    path isa String && !isempty(path) && !isabspath(path) || return nothing
+    parts=split(path,'/';keepempty=true)
+    file=realpath(root)
+    for part in parts
+        occursin(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$",part) && !endswith(part,".") || return nothing
+        file=joinpath(file,part)
+        ispath(file) && !islink(file) && realpath(file)==file || return nothing
+    end
+    isfile(file) || return nothing
+    bytes=read(file)
+    isempty(bytes) ? nothing : bytes
+end
+
+# A published dimensionless comparison is useful even when it does
+# not license a dimensional closure. Match every actual cell, never
+# use an average aspect ratio, safety factor or temperature gradient.
+function transport_reference_scope(points,domain)
+    isempty(points) && return false
+    required=("safety_factor","inverse_aspect_ratio","magnetic_shear","R_over_LT","R_over_Ln","shear")
+    all(k->haskey(domain,k),required) || return false
+    all(points) do inputs
+        all(domain) do (k,range)
+            haskey(inputs,k) && length(range)==2 && all(card_number,range) &&
+                !isempty(card_elements(inputs[k])) &&
+                all(v->card_number(v) && first(range)<=v<=last(range),card_elements(inputs[k]))
+        end
+    end
+end
+
+function independent_originals_match(root,id,oracle,ref,kind)
+    get(ref,"kind",nothing)==kind || return false
+    try
+        if kind=="shear_transport_interval" && haskey(ref,"external_benchmarks")
+            seen=Set{String}()
+            # Compiler records the oracle bibliography as calibration
+            # sources. Never recycle that source as independent evidence.
+            sources=Set(card_source_key.(get(oracle,"benchmark_sources",String[])))
+            for b in ref["external_benchmarks"]
+                file=independent_file(root,b["path"])
+                file!==nothing && card_sha(file)==b["sha256"] && card_source(b["source"]) &&
+                    card_text(b["license"]) && card_text(b["version"]) && b["split"]=="validation" ||
+                    return false
+                key=card_source_key(b["source"])
+                (b["sha256"] in seen || key in sources) && return false
+                push!(seen,b["sha256"])
+                push!(sources,key)
+            end
+            length(seen)>=2 || return false
+        end
+        code=independent_file(root,get(ref,"independent_implementation_path",nothing))
+        receipt=independent_file(root,get(ref,"independent_receipt_path",nothing))
+        (code===nothing || receipt===nothing) && return false
+        code_sha=card_sha(code)
+        code_sha==get(ref,"independent_implementation_sha256",nothing) &&
+            card_sha(receipt)==get(ref,"independent_receipt_sha256",nothing) || return false
+        primary=oracle["code_sha256"]
+        allunique((primary,code_sha,card_sha(receipt))) || return false
+        # Reject copies of individual primary files, including LF/CRLF
+        # variants, even when their joint implementation digest differs.
+        normalized=card_content_digest(code)
+        normalized==primary && return false
+        for file in [oracle["code_path"];get(oracle,"code_dependencies",String[])]
+            card_content_digest(read(joinpath(root,"..","..",file)))==normalized && return false
+        end
+        expected=Dict("oracle_id"=>id,"implementation_sha256"=>primary,
+            "reference"=>filter(p->first(p)!="independent_receipt_sha256",ref))
+        discovery_contract_digest(TOML.parse(String(receipt)))==discovery_contract_digest(expected)
+    catch err
+        err isa Union{Base.IOError,SystemError,TOML.ParserError,ArgumentError,KeyError} || rethrow()
+        false
+    end
+end
+
+function validate_oracle_provenance(raw;published_attachment=false,published_process=false)
     oracle=get(raw,"oracle",nothing)
     required=Set(["id","version","code_sha256","physics_basis","benchmark_sources","benchmark_summary"])
     oracle isa AbstractDict && Set(keys(oracle))==required ||
@@ -328,7 +413,13 @@ function validate_oracle_provenance(raw;published_attachment=false)
     compatible=published_attachment && kind=="attachment_envelope" && verified!==nothing &&
         oracle["code_sha256"] in get(reference,"compatible_attachment_code_sha256",String[]) &&
         merge(oracle,Dict("code_sha256"=>verified["code_sha256"]))==verified
-    reference!==nothing && (verified==oracle || compatible) &&
+    # A mounted library reuses its fitted expression and holdouts. Keep the
+    # identity of the implementation that produced them. Fresh fits must
+    # still match the active implementation exactly.
+    historical=published_process && kind=="process_closure" && verified!==nothing &&
+        get(get(reference,"published_process_versions",Dict()),oracle["version"],nothing)==oracle["code_sha256"] &&
+        merge(verified,Dict("version"=>oracle["version"],"code_sha256"=>oracle["code_sha256"]))==oracle
+    reference!==nothing && (verified==oracle || compatible || historical) &&
         reference["kind"]==kind &&
         reference["target"]==get(raw,"replaces_constraint_id",raw["category"]) ||
         card_fail("oracle_provenance","unknown oracle, unverified implementation, or out-of-contract target")
@@ -345,7 +436,20 @@ function validate_card_evidence(raw,inputs,output,evaluate,domain,factor;fixed=D
                   "at least two reference points are required")
     oracle && isempty(family) && card_fail("missing_calibration","declare the oracle calibration input points")
     point(x)=card_point(x,inputs,domain;fixed)
-    fingerprints=Set(card_point_digest(point(x)) for x in family)
+    gk=oracle && raw["oracle"]["id"]=="l5_gyrokinetic_transport"
+    # The gyro-Bohm scale is a fit feature, not a GK input. A different
+    # scale cannot turn a calibration profile into a held-out solve.
+    key_for(x)=card_point_digest(gk ? filter(p->first(p)!="gb",x) : x)
+    calibration=point.(family)
+    fingerprints=Set(key_for(x) for x in calibration)
+    if gk
+        length(fingerprints)==length(calibration) ||
+            card_fail("self_validation","duplicate physical calibration profiles")
+        for name in keys(inputs)
+            extrema(v for x in calibration for v in card_elements(x[name]))==domain[name] ||
+                card_fail("reference_domain","GK domain exceeds the calibration range for $name")
+        end
+    end
     calibration_sources=String.(get(raw,"calibration_sources",String[]))
     all(card_source,calibration_sources) || card_fail("missing_source","calibration requires resolvable reference URLs")
     sources=Set(card_source_key.([raw["source"];calibration_sources]))
@@ -363,7 +467,7 @@ function validate_card_evidence(raw,inputs,output,evaluate,domain,factor;fixed=D
             basis in ("published_observation","independent_analytic_solution","independent_numerical_solution") ||
             card_fail("self_validation","holdouts need independently sourced values and a reproducible locator")
         x=point(row["inputs"])
-        key=card_point_digest(x)
+        key=key_for(x)
         key ∉ fingerprints || card_fail("self_validation","replicated or calibration input in the holdout")
         push!(fingerprints,key)
         reference=card_payload(row["expected"],output)
@@ -388,6 +492,7 @@ function validate_card_evidence(raw,inputs,output,evaluate,domain,factor;fixed=D
     !isempty(intersect(kinds,Set(["limit","zero_drive"]))) && "monotone" in kinds ||
         card_fail("missing_checks","supply a limit and a monotonicity check")
     oracle && "limit" ∉ kinds && card_fail("missing_checks","oracle cards require a separate boundary limit check")
+    passive_flux=false
     for row in checks
         x=point(row["inputs"])
         driver=row["input"]
@@ -412,6 +517,29 @@ function validate_card_evidence(raw,inputs,output,evaluate,domain,factor;fixed=D
                 card_fail("unphysical_open_reservoir","zero driving input must produce exactly zero")
             all(abs(v-r)<=tolerance for (v,r) in zip(card_elements(y),card_elements(expected))) ||
                 card_fail("boundary_limit","output disagrees with the declared limit")
+        elseif row["kind"]=="zero_gradient_flux"
+            # Only a typed, passive shell heat diffusivity is a coefficient
+            # of an existing conservative transfer. A power, rate or source
+            # still has to demonstrate its own zero-driver limit.
+            oracle && raw["kind"]=="process_closure" && raw["category"]=="shell_shear_suppressed_diffusivity" &&
+                output.unit=="m^2/s" && driver=="gb" && inputs[driver].unit=="m^2/s" && lo>0 &&
+                all(k->haskey(inputs,k) && inputs[k].unit=="K",("te","ti")) ||
+                card_fail("unphysical_open_reservoir","zero gradient is only defined for passive thermal transport")
+            for state in [points;[x]]
+                coefficient=collect(card_elements(evaluate(state)))
+                all(v->card_number(v) && v>0,coefficient) ||
+                    card_fail("zero_drive","nonpositive or nonfinite thermal diffusivity")
+                # The same conservative face law used by the shell host.
+                # Normalize capacity and geometry to one in coherent SI.
+                for D in coefficient
+                    g=fill(D,3)
+                    uniform=shell_conductive_flux([1.,1.],g,1.,1.)
+                    gradient=shell_conductive_flux([2.,1.],g,2.,1.)
+                    all(iszero,uniform) && gradient[2]>0 && sum(diff(gradient))==0 ||
+                        card_fail("zero_drive","passive coefficient fails zero-gradient or energy conservation test")
+                end
+            end
+            passive_flux=true
         elseif row["kind"]=="monotone"
             high=point(merge(x,Dict(driver=>row["higher"])))
             all(a<=b for (a,b) in zip(card_elements(x[driver]),card_elements(high[driver]))) && x[driver]!=high[driver] ||
@@ -431,12 +559,12 @@ function validate_card_evidence(raw,inputs,output,evaluate,domain,factor;fixed=D
         card_number_tree(evaluate(x)) || card_fail("nonfinite_domain","nonfinite output at $k domain endpoint")
     end
     if raw["kind"]=="process_closure"
-        "zero_drive" in kinds || card_fail("unphysical_open_reservoir","closure needs a verified zero-drive limit")
+        ("zero_drive" in kinds || passive_flux) || card_fail("unphysical_open_reservoir","closure needs a verified zero-drive limit")
     end
     (;points,evidence)
 end
 
-function prepare_model_card(raw,digest;request=nothing)
+function prepare_model_card(raw,digest;request=nothing,published_process=false)
     require_portable_card(raw)
     id,kind=String(raw["id"]),String(raw["kind"])
     valid_card_id(id) || card_fail("invalid_id","card ID must be a portable lowercase identifier")
@@ -460,7 +588,7 @@ function prepare_model_card(raw,digest;request=nothing)
     tier in ("analytic_identity","independent_reference","oracle_calibrated") &&
         (kind=="process_closure" || tier!="analytic_identity") ||
         card_fail("verification_tier","declare analytic identity, independent reference or calibrated oracle evidence")
-    tier=="oracle_calibrated" && validate_oracle_provenance(raw)
+    tier=="oracle_calibrated" && validate_oracle_provenance(raw;published_process)
     inputs=Dict{String,TypeSpec}(k=>card_type(v;pointwise=kind=="process_closure") for (k,v) in raw["inputs"])
     isempty(inputs) && card_fail("unphysical_open_reservoir","an isolated source has no typed driver")
     kind=="physical_constraint" && any(Accounting.constraint_limit_port,keys(inputs)) &&
@@ -501,6 +629,10 @@ function prepare_model_card(raw,digest;request=nothing)
     form_status=tier=="analytic_identity" ? "sensitivity_band_only" :
         tier=="oracle_calibrated" ? "oracle_calibrated_reference" : "independent_reference_checked"
     merge!(uncertainty.error,Dict("verification_tier"=>tier,"model_form_status"=>form_status))
+    if tier=="oracle_calibrated" && category=="shell_shear_suppressed_diffusivity"
+        uncertainty.error["oracle_id"]=raw["oracle"]["id"]
+        uncertainty.error["oracle_sha256"]=raw["oracle"]["code_sha256"]
+    end
     reuses_band=get(raw["uncertainty"],"reuses_host_observation_band",false)
     reuses_band isa Bool && (!reuses_band || (tier=="analytic_identity" && kind=="process_closure")) ||
         card_fail("invalid_uncertainty","only analytic process cards can share the host observation band")
@@ -696,7 +828,7 @@ function load_model_library!(directory::AbstractString)
             haskey(loaded,id) && continue
             # Each kind compiles a different graph. Keep batch and registry
             # operations outside inference of the independent card solvers.
-            push!(cards,Base.invokelatest(prepare_model_card,raw[id],index[id]))
+            push!(cards,Base.invokelatest(prepare_model_card,raw[id],index[id];published_process=true))
         end
         model_card_conflicts([loaded_card_priorities();cards])
         foreach(publish_model_card!,cards)
@@ -716,7 +848,7 @@ function load_model_card!(path::AbstractString)
         haskey(index,id) || card_fail("unpublished_card",id)
         get(loaded_model_cards(),id,nothing)==index[id] && card_fail("duplicate_id",id)
         raw=library_bytes(directory,Dict(id=>index[id]))[id]
-        card=prepare_model_card(raw,index[id])
+        card=prepare_model_card(raw,index[id];published_process=true)
         model_card_conflicts([loaded_card_priorities();card])
         publish_model_card!(card)
     end
