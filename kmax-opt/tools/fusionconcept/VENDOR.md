@@ -17,6 +17,7 @@ vendored 子集已更新到 zip 5：337 个文件、6.65 MB。
 | `src/l5/*.jl`（11 个） | L5 线圈/轨道优化模块：`biot_savart_adjoint.jl`（含伴随 VJP）、`boris.jl`、`dynamics_adjoint.jl`（引导中心伴随）、`geometry.jl`（Fourier 布局与制造约束）、`optimizer.jl`（约束 L-BFGS + 增广拉格朗日）、`experiments.jl` 等 |
 | `src/<其它子包>/*.jl`（共 311 个 .jl） | `src/l5_full`、`l5_3d`、`l5_mhd`、`l5_neutronics` 等子包的源码（仅 .jl；未复制数百 MB 的核数据/中子数据文件） |
 | `models/baseline`, `models/law_core`, `models/library`, `models/benchmarks` | 预编译工作负载与示例模型所需的 TOML（原 `models/oracles` 9 MB 未复制） |
+| `scripts/`（155 个文件，2.25 MB） | FusionConcept zip 5 的求解入口 `run.jl` 与配套脚本，原样复制；`tools/fusionconcept/scripts/run.jl --semantic-input ...` 可直接运行 `models/kmax_semantic.toml` |
 
 ## 运行环境说明
 

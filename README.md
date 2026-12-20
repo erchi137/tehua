@@ -11,10 +11,12 @@
   - `README.md`：方法、三轮结果表、复现命令
   - `docs/KMAX磁镜优化报告.docx`：**Word 总报告**（三轮完整经过 + 系统性能/可靠性评估）
   - `docs/report.md`：文字版总报告（含 §10 第三轮）
-  - `opt/`：Julia 侧（KMAX 案例、伴随梯度优化、标定、约束复核）
+  - `models/kmax_semantic.toml`：**KMAX 语义模型**（G1/G2/G3 声明、守恒合同、端口网络）
+  - `docs/semantic_model.md`：语义模型说明与标定
+  - `opt/`：Julia 侧（KMAX 案例、伴随梯度优化、标定、约束复核、语义模型校验）
   - `verify/`：Node 侧零依赖验收与搜索脚本（verify / verify3 / sweep / grid2–7 / probe7 / longrun）
-  - `data/`：全部记录的数据（扫描结果、优化输出、验收、1 小时 ES 日志）
-  - `tools/fusionconcept/`：FusionConcept 子集（vendored，zip 5 2026-12-19，见 `VENDOR.md`）
+  - `data/`：全部记录的数据（扫描结果、优化输出、验收、1 小时 ES 日志、语义模型求解结果）
+  - `tools/fusionconcept/`：FusionConcept 子集（vendored，zip 5 2026-12-19，含 `scripts/run.jl`，见 `VENDOR.md`）
   - `tools/kmax-physics/`：KMAX 原生 `field.js` + `particles.js` 副本
 
 ## 三轮结果摘要（200 eV，6 s，600 粒子，3 随机种子，heat=0.55）
@@ -42,4 +44,14 @@ node verify/verify.mjs opt2 3 6 600
 julia --project=opt opt/instantiate.jl
 julia --project=opt -t 4 opt/run_optimize.jl --free=currents --iters=80 --amps=26000
 julia --project=opt -t 4 opt/check_design.jl
+# 语义模型（G1/G2/G3 声明、守恒合同、端口网络）
+julia --project=opt opt/check_semantic_model.jl
+julia --project=opt --startup-file=no tools/fusionconcept/scripts/run.jl ^
+  --semantic-input models/kmax_semantic.toml --run-dir data/semantic_kmax ^
+  --solve implicit --dt 0.5 --steps 20 --tol 1e-6
 ```
+
+语义模型（`models/kmax_semantic.toml`，2026-12-20 完成）：3 个状态量、8 个守恒过程、10 个计算过程
+（G1 7 / G2 1 / G3 2）、5 个边界、2 个约束，一个含 9 个外部端口的机制子图。
+10 s 隐式求解收敛（scaled residual 8.4e-7），能量守恒缺陷 1.5e-7 J，两项工程约束 met。
+详见 [`kmax-opt/docs/semantic_model.md`](kmax-opt/docs/semantic_model.md)。

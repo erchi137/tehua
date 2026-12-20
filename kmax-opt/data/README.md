@@ -2,6 +2,16 @@
 
 所有数值都可用 README 的复现命令重新生成；这里保留的是各轮运行的结果。
 
+## 语义模型（2026-12-20）
+
+| 文件 | 说明 |
+|---|---|
+| `semantic_kmax/result.toml` | `models/kmax_semantic.toml` 的 10 s（20 步，dt=0.5 s）隐式求解结果，含 `semantic_reference` 守恒/物料/约束报告 |
+| `semantic_kmax_100s/result.toml` | 同模型 100 s（200 步）结果；E=91.453 J → T=190.3 eV，壁能 4.8646 J |
+| `semantic_probe/result.toml` | 用仓库自带 `capability_c_dt_wall_exchange.toml` 做管道连通性检查的探针结果 |
+
+模型、G1/G2/G3 结构、端口网络与标定说明见 `docs/semantic_model.md`。
+
 ## 第三轮（2026-12-19/20，新版 FusionConcept + 势垒/加热联合优化）
 
 | 文件 | 说明 |

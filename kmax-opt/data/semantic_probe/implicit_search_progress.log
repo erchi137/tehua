@@ -1,0 +1,6 @@
+(event = :physical_step_search_started, step = 1, target_time = 0.01)
+(event = :physical_step_search_finished, step = 1, target_time = 0.01, status = :converged, residual_norm = 1.3302907317581273e-8, iterations = 2)
+(event = :physical_step_search_started, step = 2, target_time = 0.02)
+(event = :physical_step_search_finished, step = 2, target_time = 0.02, status = :converged, residual_norm = 2.5225386315126104e-8, iterations = 1)
+(event = :physical_step_search_started, step = 3, target_time = 0.03)
+(event = :physical_step_search_finished, step = 3, target_time = 0.03, status = :converged, residual_norm = 1.7309940399795044e-9, iterations = 1)

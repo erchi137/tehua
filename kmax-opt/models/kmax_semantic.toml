@@ -1,0 +1,715 @@
+# ============================================================================
+# KMAX 8-coil magnetic mirror — FusionConcept semantic model
+# (G1 physics/mechanisms, G2 geometry/boundaries/field sources, G3 drives/controls)
+#
+# Device: kmax-opt opt3 (2026-12-19/20):
+#   6 central coils R=0.30 m at z=+-0.08/0.25/0.42 m, I=1092.4765 A (inner pair 1181.3902 A)
+#   2 mirror coils  R=0.167 m at z=+-0.56 m, I=9633.6568 A
+#   wall r=0.14 m, axial loss surface |z|=0.68 m
+#   B_center=9.105 mT, B_throat=39.712 mT, mirror ratio 4.36
+#   operating point: Vb=60 V, barrier width 0.10 m, ECH amplitude 0.55, T0=200 eV
+#
+# Underlying native simulation: kmax-opt/tools/kmax-physics/{field,particles}.js
+# The 0D thermal/particle rates below are calibrated at the operating point from
+# the native full-orbit Boris runs (data/verify-opt3.json). See missing_physics.
+# ============================================================================
+
+[candidate]
+format_version = 1
+name = "KMAX 8-coil mirror (opt3) - 0D lumped thermal/particle confinement cell"
+id = "kmax_opt3_semantic"
+
+[semantic]
+version = 1
+model_id = "kmax_opt3_semantic"
+mechanism_conditions = ["prescribed confining field"]
+
+# ---------------------------------------------------------------------------
+# G2: space, boundaries, field sources (declared regions)
+# ---------------------------------------------------------------------------
+[[semantic.regions]]
+id = "plasma"
+owner = "kmax_declared_0d_system"
+geometry_kind = "lumped_central_cell"
+    [semantic.regions.properties]
+    geometry = "normalized 1 m^3 plasma cell between mirror throats; native kmax-sim uses a cylinder r<=0.14 m, |z|<=0.68 m with 600 particles"
+    wall_radius_m = 0.14
+    loss_surface_half_length_m = 0.68
+    field_source = "8 circular coils, currents and radii declared as G2 parameters; field is prescribed and static"
+[[semantic.regions]]
+id = "wall"
+owner = "kmax_declared_0d_system"
+geometry_kind = "lumped_wall"
+    [semantic.regions.properties]
+    geometry = "lumped first-wall / limiter sink receiving the radial loss energy; no temperature field"
+
+# ---------------------------------------------------------------------------
+# Stores (G1 state variables; wall store is G2)
+# ---------------------------------------------------------------------------
+[[semantic.stores]]
+id = "plasma_thermal_energy"
+quantity = "energy"
+unit = "J"
+energy_role = "inventory"
+shape = "scalar"
+layer = "G1"
+thermal = true
+heat_capacity = 4.141947e-5
+heat_capacity_unit = "J/K"
+temperature_domain_K = [1.0e5, 5.0e7]
+initial_value = 96.131
+reference_scale = 96.131
+region_id = "plasma"
+ownership = "system_plasma"
+account_class = "thermal_inventory"
+physical_domain = "positive"
+initial_role = "independent"
+
+[[semantic.stores]]
+id = "plasma_particle_inventory"
+quantity = "particle_inventory"
+unit = "1"
+shape = "scalar"
+layer = "G1"
+thermal = false
+initial_value = 1.0e18
+reference_scale = 1.0e18
+region_id = "plasma"
+ownership = "system_plasma_particles"
+account_class = "particle_inventory"
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+[[semantic.stores]]
+id = "wall_thermal_energy"
+quantity = "energy"
+unit = "J"
+energy_role = "inventory"
+shape = "scalar"
+layer = "G2"
+thermal = false
+initial_value = 0.0
+reference_scale = 1.0
+region_id = "wall"
+ownership = "system_wall"
+account_class = "thermal_inventory"
+physical_domain = "nonnegative"
+initial_role = "independent"
+
+# ---------------------------------------------------------------------------
+# G2 field sources, device geometry (all parameters are scalar)
+# ---------------------------------------------------------------------------
+[[semantic.parameters]]
+id = "kmax_center_field_T"
+unit = "T"
+shape = "scalar"
+value = 0.009105
+[[semantic.parameters]]
+id = "kmax_throat_field_T"
+unit = "T"
+shape = "scalar"
+value = 0.039712
+[[semantic.parameters]]
+id = "kmax_wall_radius_m"
+unit = "m"
+shape = "scalar"
+value = 0.14
+[[semantic.parameters]]
+id = "kmax_loss_half_length_m"
+unit = "m"
+shape = "scalar"
+value = 0.68
+[[semantic.parameters]]
+id = "kmax_mirror_coil_z_m"
+unit = "m"
+shape = "scalar"
+value = 0.56
+[[semantic.parameters]]
+id = "kmax_mirror_coil_radius_m"
+unit = "m"
+shape = "scalar"
+value = 0.167
+[[semantic.parameters]]
+id = "kmax_center_coil_radius_m"
+unit = "m"
+shape = "scalar"
+value = 0.30
+[[semantic.parameters]]
+id = "kmax_mirror_current_A"
+unit = "A"
+shape = "scalar"
+value = 9633.6568
+[[semantic.parameters]]
+id = "kmax_center_outer_current_A"
+unit = "A"
+shape = "scalar"
+value = 1092.4765
+[[semantic.parameters]]
+id = "kmax_center_inner_current_A"
+unit = "A"
+shape = "scalar"
+value = 1181.3902
+[[semantic.parameters]]
+id = "kmax_plasma_density_m3"
+unit = "1/m^3"
+shape = "scalar"
+value = 1.0e18
+[[semantic.parameters]]
+id = "kmax_plasma_volume_m3"
+unit = "m^3"
+shape = "scalar"
+value = 1.0
+
+# ---------------------------------------------------------------------------
+# G1/G3 rates and calibrated coefficients
+# ---------------------------------------------------------------------------
+[[semantic.parameters]]
+id = "kmax_ev_per_kelvin"
+unit = "eV/K"
+shape = "scalar"
+value = 8.617333262e-5
+[[semantic.parameters]]
+id = "kmax_end_loss_time_base_s"
+unit = "s"
+shape = "scalar"
+value = 38.58
+[[semantic.parameters]]
+id = "kmax_wall_loss_rate_reference_s"
+unit = "1/s"
+shape = "scalar"
+value = 0.005751
+[[semantic.parameters]]
+id = "kmax_wall_rate_reference_eV"
+unit = "eV"
+shape = "scalar"
+value = 200.0
+[[semantic.parameters]]
+id = "kmax_wall_cooling_rate_s"
+unit = "1/s"
+shape = "scalar"
+value = 0.1
+[[semantic.parameters]]
+id = "kmax_makeup_rate_s"
+unit = "1/s"
+shape = "scalar"
+value = 2.4445e16
+[[semantic.parameters]]
+id = "kmax_makeup_energy_per_particle_J"
+unit = "J"
+shape = "scalar"
+value = 8.828e-17
+[[semantic.parameters]]
+id = "kmax_ech_power_per_amplitude_W"
+unit = "W"
+shape = "scalar"
+value = 0.0963636
+
+# ---------------------------------------------------------------------------
+# G3 drive settings: barrier electrode bias, barrier width, ECH amplitude
+# ---------------------------------------------------------------------------
+[[semantic.parameters]]
+id = "kmax_barrier_voltage_eV"
+unit = "eV"
+shape = "scalar"
+value = 60.0
+[[semantic.parameters]]
+id = "kmax_barrier_width_m"
+unit = "m"
+shape = "scalar"
+value = 0.10
+[[semantic.parameters]]
+id = "kmax_barrier_width_reference_m"
+unit = "m"
+shape = "scalar"
+value = 0.10
+[[semantic.parameters]]
+id = "kmax_heating_amplitude"
+unit = "1"
+shape = "scalar"
+value = 0.55
+
+# ---------------------------------------------------------------------------
+# G2/G1/G3 computed processes (typed expressions)
+# ---------------------------------------------------------------------------
+[[semantic.computed_processes]]
+layer = "G2"
+id = "kmax_mirror_ratio_value"
+    [semantic.computed_processes.expression]
+    root = "ratio"
+        [semantic.computed_processes.expression.nodes.ratio]
+        shape = "scalar"
+        args = ["$throat", "$center"]
+        unit = "1"
+        op = "divide"
+    [semantic.computed_processes.inputs]
+    throat = "parameter:kmax_throat_field_T"
+    center = "parameter:kmax_center_field_T"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_temperature_eV"
+    [semantic.computed_processes.expression]
+    root = "temperature_eV"
+        [semantic.computed_processes.expression.nodes.temperature_eV]
+        shape = "scalar"
+        args = ["$temperature", "$ev_per_kelvin"]
+        unit = "eV"
+        op = "multiply"
+    [semantic.computed_processes.inputs]
+    temperature = "temperature:plasma_thermal_energy"
+    ev_per_kelvin = "parameter:kmax_ev_per_kelvin"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_barrier_width_ratio"
+    [semantic.computed_processes.expression]
+    root = "width_ratio"
+        [semantic.computed_processes.expression.nodes.width_ratio]
+        shape = "scalar"
+        args = ["$width", "$reference"]
+        unit = "1"
+        op = "divide"
+    [semantic.computed_processes.inputs]
+    width = "parameter:kmax_barrier_width_m"
+    reference = "parameter:kmax_barrier_width_reference_m"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_barrier_transmission"
+    [semantic.computed_processes.expression]
+    root = "transmission"
+        [semantic.computed_processes.expression.nodes.ratio]
+        shape = "scalar"
+        args = ["$barrier", "$temperature"]
+        unit = "1"
+        op = "divide"
+        [semantic.computed_processes.expression.nodes.scaled]
+        shape = "scalar"
+        args = ["ratio", "$width_ratio"]
+        unit = "1"
+        op = "multiply"
+        [semantic.computed_processes.expression.nodes.negated]
+        shape = "scalar"
+        args = ["scaled"]
+        unit = "1"
+        op = "negate"
+        [semantic.computed_processes.expression.nodes.transmission]
+        shape = "scalar"
+        args = ["negated"]
+        unit = "1"
+        op = "exp"
+    [semantic.computed_processes.inputs]
+    barrier = "parameter:kmax_barrier_voltage_eV"
+    temperature = "process:kmax_temperature_eV"
+    width_ratio = "process:kmax_barrier_width_ratio"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_end_loss_rate_coefficient"
+    [semantic.computed_processes.expression]
+    root = "rate_coefficient"
+        [semantic.computed_processes.expression.nodes.rate_coefficient]
+        shape = "scalar"
+        args = ["$transmission", "$time"]
+        unit = "1/s"
+        op = "divide"
+    [semantic.computed_processes.inputs]
+    transmission = "process:kmax_barrier_transmission"
+    time = "parameter:kmax_end_loss_time_base_s"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_wall_temperature_ratio"
+    [semantic.computed_processes.expression]
+    root = "temperature_ratio"
+        [semantic.computed_processes.expression.nodes.temperature_ratio]
+        shape = "scalar"
+        args = ["$temperature", "$reference"]
+        unit = "1"
+        op = "divide"
+    [semantic.computed_processes.inputs]
+    temperature = "process:kmax_temperature_eV"
+    reference = "parameter:kmax_wall_rate_reference_eV"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_wall_drift_factor"
+    [semantic.computed_processes.expression]
+    root = "factor"
+        [semantic.computed_processes.expression.nodes.factor]
+        shape = "scalar"
+        args = ["$ratio"]
+        unit = "1"
+        op = "dimensionless_power"
+        factor = 1.6
+    [semantic.computed_processes.inputs]
+    ratio = "process:kmax_wall_temperature_ratio"
+
+[[semantic.computed_processes]]
+layer = "G1"
+id = "kmax_wall_loss_rate_coefficient"
+    [semantic.computed_processes.expression]
+    root = "rate_coefficient"
+        [semantic.computed_processes.expression.nodes.rate_coefficient]
+        shape = "scalar"
+        args = ["$base", "$factor"]
+        unit = "1/s"
+        op = "multiply"
+    [semantic.computed_processes.inputs]
+    base = "parameter:kmax_wall_loss_rate_reference_s"
+    factor = "process:kmax_wall_drift_factor"
+
+[[semantic.computed_processes]]
+layer = "G3"
+id = "kmax_ech_heating_power"
+    [semantic.computed_processes.expression]
+    root = "power"
+        [semantic.computed_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$power", "$amplitude"]
+        unit = "W"
+        op = "multiply"
+    [semantic.computed_processes.inputs]
+    power = "parameter:kmax_ech_power_per_amplitude_W"
+    amplitude = "parameter:kmax_heating_amplitude"
+
+[[semantic.computed_processes]]
+layer = "G3"
+id = "kmax_makeup_thermal_power"
+    [semantic.computed_processes.expression]
+    root = "power"
+        [semantic.computed_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$rate", "$energy"]
+        unit = "W"
+        op = "multiply"
+    [semantic.computed_processes.inputs]
+    rate = "parameter:kmax_makeup_rate_s"
+    energy = "parameter:kmax_makeup_energy_per_particle_J"
+
+# ---------------------------------------------------------------------------
+# G1 conservation balance processes
+# ---------------------------------------------------------------------------
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+account_role = "external_replenishment"
+id = "kmax_ech_heating"
+boundary_id = "kmax_ech_heater"
+    [semantic.conserved_processes.expression]
+    root = "power"
+        [semantic.conserved_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$power"]
+        unit = "W"
+        op = "scale"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = 1.0
+    store = "plasma_thermal_energy"
+    [semantic.conserved_processes.inputs]
+    power = "process:kmax_ech_heating_power"
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+id = "kmax_end_loss_energy"
+boundary_id = "kmax_mirror_end_loss"
+    [semantic.conserved_processes.expression]
+    root = "power"
+        [semantic.conserved_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$energy", "$rate_coefficient"]
+        unit = "W"
+        op = "multiply"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = -1.0
+    store = "plasma_thermal_energy"
+    [semantic.conserved_processes.inputs]
+    energy = "store:plasma_thermal_energy"
+    rate_coefficient = "process:kmax_end_loss_rate_coefficient"
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+id = "kmax_end_loss_particles"
+boundary_id = "kmax_mirror_end_loss"
+    [semantic.conserved_processes.expression]
+    root = "rate"
+        [semantic.conserved_processes.expression.nodes.rate]
+        shape = "scalar"
+        args = ["$inventory", "$rate_coefficient"]
+        unit = "1/s"
+        op = "multiply"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = -1.0
+    store = "plasma_particle_inventory"
+    [semantic.conserved_processes.inputs]
+    inventory = "store:plasma_particle_inventory"
+    rate_coefficient = "process:kmax_end_loss_rate_coefficient"
+
+[[semantic.conserved_processes]]
+balance_kind = "internal_exchange"
+account_role = "internal_heat_transfer"
+id = "kmax_wall_loss_energy"
+    [semantic.conserved_processes.expression]
+    root = "power"
+        [semantic.conserved_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$energy", "$rate_coefficient"]
+        unit = "W"
+        op = "multiply"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = -1.0
+    store = "plasma_thermal_energy"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = 1.0
+    store = "wall_thermal_energy"
+    [semantic.conserved_processes.inputs]
+    energy = "store:plasma_thermal_energy"
+    rate_coefficient = "process:kmax_wall_loss_rate_coefficient"
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+id = "kmax_wall_loss_particles"
+boundary_id = "kmax_radial_wall_loss"
+    [semantic.conserved_processes.expression]
+    root = "rate"
+        [semantic.conserved_processes.expression.nodes.rate]
+        shape = "scalar"
+        args = ["$inventory", "$rate_coefficient"]
+        unit = "1/s"
+        op = "multiply"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = -1.0
+    store = "plasma_particle_inventory"
+    [semantic.conserved_processes.inputs]
+    inventory = "store:plasma_particle_inventory"
+    rate_coefficient = "process:kmax_wall_loss_rate_coefficient"
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+id = "kmax_makeup_particles"
+boundary_id = "kmax_makeup_material"
+    [semantic.conserved_processes.expression]
+    root = "rate"
+        [semantic.conserved_processes.expression.nodes.rate]
+        shape = "scalar"
+        args = ["$rate"]
+        unit = "1/s"
+        op = "scale"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = 1.0
+    store = "plasma_particle_inventory"
+    [semantic.conserved_processes.inputs]
+    rate = "parameter:kmax_makeup_rate_s"
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+account_role = "external_replenishment"
+id = "kmax_makeup_thermal_energy"
+boundary_id = "kmax_makeup_material"
+    [semantic.conserved_processes.expression]
+    root = "power"
+        [semantic.conserved_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$power"]
+        unit = "W"
+        op = "scale"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = 1.0
+    store = "plasma_thermal_energy"
+    [semantic.conserved_processes.inputs]
+    power = "process:kmax_makeup_thermal_power"
+
+[[semantic.conserved_processes]]
+balance_kind = "external_boundary"
+id = "kmax_wall_heat_out"
+boundary_id = "kmax_wall_heat_sink"
+    [semantic.conserved_processes.expression]
+    root = "power"
+        [semantic.conserved_processes.expression.nodes.power]
+        shape = "scalar"
+        args = ["$energy", "$rate_coefficient"]
+        unit = "W"
+        op = "multiply"
+    [[semantic.conserved_processes.contributions]]
+    unit = "1"
+    coefficient = -1.0
+    store = "wall_thermal_energy"
+    [semantic.conserved_processes.inputs]
+    energy = "store:wall_thermal_energy"
+    rate_coefficient = "parameter:kmax_wall_cooling_rate_s"
+
+# ---------------------------------------------------------------------------
+# External boundaries (ports)
+# ---------------------------------------------------------------------------
+[[semantic.boundaries]]
+id = "kmax_ech_heater"
+exchange_type = "power"
+external_medium = "ECH microwave drive"
+category = "electric_input"
+side = "system_boundary_exchange"
+sign = -1.0
+[[semantic.boundaries]]
+id = "kmax_mirror_end_loss"
+exchange_type = "material"
+external_medium = "open mirror ends (|z|>0.68 m)"
+category = "thermal_particle_end_loss"
+side = "system_boundary_exchange"
+sign = 1.0
+[[semantic.boundaries]]
+id = "kmax_radial_wall_loss"
+exchange_type = "material"
+external_medium = "vacuum vessel wall (r>0.14 m)"
+category = "thermal_particle_wall_loss"
+side = "system_boundary_exchange"
+sign = 1.0
+[[semantic.boundaries]]
+id = "kmax_makeup_material"
+exchange_type = "material"
+external_medium = "ideal particle respawn / makeup supply"
+category = "material"
+side = "system_boundary_exchange"
+sign = -1.0
+[[semantic.boundaries]]
+id = "kmax_wall_heat_sink"
+exchange_type = "power"
+external_medium = "cooled first wall / ideal heat sink"
+category = "heat_output"
+side = "system_boundary_exchange"
+sign = 1.0
+
+# ---------------------------------------------------------------------------
+# Engineering constraints (diagnostics)
+# ---------------------------------------------------------------------------
+[[semantic.constraints]]
+id = "kmax_temperature_limit"
+name = "plasma temperature below kmax-sim initial-temperature slider maximum"
+process_id = "kmax_temperature_eV"
+diagnostic = "value"
+unit = "eV"
+comparison = "<="
+threshold = 1500.0
+threshold_basis = "kmax-sim initial-temperature slider maximum 1500 eV"
+required = true
+aggregation = "scalar"
+[[semantic.constraints]]
+id = "kmax_mirror_ratio_floor"
+name = "mirror ratio above declared confinement floor"
+process_id = "kmax_mirror_ratio_value"
+diagnostic = "value"
+unit = "1"
+comparison = ">="
+threshold = 2.0
+threshold_basis = "declared minimum mirror ratio for the KMAX loss-cone confinement case"
+required = true
+aggregation = "scalar"
+
+# ---------------------------------------------------------------------------
+# Port network: one mechanism subgraph with G1/G2/G3 members and external ports
+# ---------------------------------------------------------------------------
+[[semantic.mechanism_subgraphs]]
+id = "kmax_plasma_confinement"
+required_conditions = ["prescribed confining field"]
+stores = ["plasma_thermal_energy", "plasma_particle_inventory", "wall_thermal_energy"]
+conserved_processes = ["kmax_ech_heating", "kmax_end_loss_energy", "kmax_end_loss_particles", "kmax_wall_loss_energy", "kmax_wall_loss_particles", "kmax_makeup_particles", "kmax_makeup_thermal_energy", "kmax_wall_heat_out"]
+computed_processes = ["kmax_mirror_ratio_value", "kmax_temperature_eV", "kmax_barrier_width_ratio", "kmax_barrier_transmission", "kmax_end_loss_rate_coefficient", "kmax_wall_temperature_ratio", "kmax_wall_drift_factor", "kmax_wall_loss_rate_coefficient", "kmax_ech_heating_power", "kmax_makeup_thermal_power"]
+parameters = ["kmax_center_field_T", "kmax_throat_field_T", "kmax_wall_radius_m", "kmax_loss_half_length_m", "kmax_mirror_coil_z_m", "kmax_mirror_coil_radius_m", "kmax_center_coil_radius_m", "kmax_mirror_current_A", "kmax_center_outer_current_A", "kmax_center_inner_current_A", "kmax_plasma_density_m3", "kmax_plasma_volume_m3", "kmax_ev_per_kelvin", "kmax_end_loss_time_base_s", "kmax_wall_loss_rate_reference_s", "kmax_wall_rate_reference_eV", "kmax_wall_cooling_rate_s", "kmax_makeup_rate_s", "kmax_makeup_energy_per_particle_J", "kmax_ech_power_per_amplitude_W", "kmax_barrier_voltage_eV", "kmax_barrier_width_m", "kmax_barrier_width_reference_m", "kmax_heating_amplitude"]
+boundaries = ["kmax_ech_heater", "kmax_mirror_end_loss", "kmax_radial_wall_loss", "kmax_makeup_material", "kmax_wall_heat_sink"]
+input_ports = []
+effect_ports = []
+output_ports = []
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_ech_heating"
+    boundary = "kmax_ech_heater"
+    role = "ECH power energy in"
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_end_loss_energy"
+    boundary = "kmax_mirror_end_loss"
+    role = "end-loss energy out"
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_end_loss_particles"
+    boundary = "kmax_mirror_end_loss"
+    role = "end-loss particle inventory out"
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_wall_loss_particles"
+    boundary = "kmax_radial_wall_loss"
+    role = "radial wall particle inventory out"
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_makeup_particles"
+    boundary = "kmax_makeup_material"
+    role = "makeup particle inventory in"
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_makeup_thermal_energy"
+    boundary = "kmax_makeup_material"
+    role = "makeup thermal energy in"
+    [[semantic.mechanism_subgraphs.boundary_ports]]
+    process = "kmax_wall_heat_out"
+    boundary = "kmax_wall_heat_sink"
+    role = "wall heat rejection out"
+    [[semantic.mechanism_subgraphs.constraint_ports]]
+    constraint = "kmax_temperature_limit"
+    role = "plasma temperature diagnostic"
+    [[semantic.mechanism_subgraphs.constraint_ports]]
+    constraint = "kmax_mirror_ratio_floor"
+    role = "mirror ratio diagnostic"
+
+# ---------------------------------------------------------------------------
+# Physical task, conservation contracts
+# ---------------------------------------------------------------------------
+[semantic.physical_task]
+scope = "KMAX 8-coil magnetic mirror (opt3 coil set) 0D lumped thermal/particle confinement cell with ECH power input, barrier-modified loss-cone end loss, radial drift wall loss and lumped wall heat rejection"
+energy_boundary = "declared ECH electric input, end-loss and radial-wall-loss energy outflows, particle-makeup thermal energy input and lumped wall heat rejection; field energy and magnet power supply are outside this task boundary"
+missing_physics = [
+    "magnetic field is a prescribed static external field; field energy, magnet power supply and coil circuit dynamics are outside the task",
+    "end and wall loss rates are effective 0D rates calibrated to the native kmax-sim full-orbit Boris runs at 200 eV, T0=200 eV, ECH amplitude 0.55, Vb=60 V, barrier width 0.10 m; no self-consistent plasma, collisions, instabilities or kinetic velocity distribution",
+    "electrostatic barrier is represented by an exponential transmission exp(-Vb/T) with the declared barrier width, not the double-Gaussian potential solved in the native simulator",
+    "ECH heating is represented as a constant external power calibrated from the native stochastic end-region velocity kicks",
+    "radial wall loss rate scales with plasma temperature with a declared exponent 1.6; the drift-loss scaling is empirical, not a first-principles transport model",
+    "particle inventory is held near its initial value by a fixed makeup rate calibrated to the respawn process; no particle species, charge state, D-T reactions or fusion products",
+    "lumped 1 m^3 cell and representative density 1e18 m^-3 are normalization choices; the native simulator uses 600-900 particles in r<=0.14 m, |z|<=0.68 m",
+    "no validation against experimental data; results inherit the native simulator scaling q/m = 1.6e5 C/kg and K_eV = 0.5 v^2",
+]
+material_inventories = ["plasma_particle_inventory"]
+required_material_contributions = ["kmax_end_loss_particles:plasma_particle_inventory", "kmax_wall_loss_particles:plasma_particle_inventory", "kmax_makeup_particles:plasma_particle_inventory"]
+required_material_contributions_basis = "all declared particle loss and makeup ports required by the fixed-population 0D contract"
+required_engineering_constraints = ["kmax_temperature_limit", "kmax_mirror_ratio_floor"]
+
+    [semantic.physical_task.boundary_categories]
+    kmax_ech_heater = "electric"
+    kmax_mirror_end_loss = "material"
+    kmax_radial_wall_loss = "material"
+    kmax_makeup_material = "material"
+    kmax_wall_heat_sink = "heat"
+    [semantic.physical_task.absent_boundary_categories]
+    mechanical = "no mechanical shaft work in the declared 0D thermal model"
+    [semantic.physical_task.boundary_uses]
+    kmax_ech_heater = "input"
+    kmax_mirror_end_loss = "loss"
+    kmax_radial_wall_loss = "loss"
+    kmax_makeup_material = "input"
+    kmax_wall_heat_sink = "loss"
+    [semantic.physical_task.stability_evaluation]
+    window = true
+    equilibrium = false
+    [semantic.physical_task.system_energy_contract]
+    complete_boundary = true
+    scope = "declared plasma thermal and particle inventories, ECH power input, particle end/wall loss, makeup and lumped wall heat rejection"
+    required_contributions = [
+        "kmax_ech_heating:plasma_thermal_energy",
+        "kmax_end_loss_energy:plasma_thermal_energy",
+        "kmax_wall_loss_energy:plasma_thermal_energy",
+        "kmax_wall_loss_energy:wall_thermal_energy",
+        "kmax_makeup_thermal_energy:plasma_thermal_energy",
+        "kmax_wall_heat_out:wall_thermal_energy",
+    ]
+    release_processes = []
+    required_contributions_basis = "all declared energy inputs and outputs of the plasma thermal inventory and the lumped wall inventory"
+        [semantic.physical_task.system_energy_contract.inventory_owners]
+        plasma_thermal_energy = "declared KMAX 0D plasma thermal inventory"
+        wall_thermal_energy = "lumped wall thermal inventory receiving radial wall loss"

@@ -35,6 +35,8 @@ opt/                      Julia 侧：把 KMAX 装进 FusionConcept L5，并做�
   fit_weights.jl          用实测损失拟合代理权重
   gradcheck.jl            有限差分校验伴随梯度
   check_design.jl         用新版 FusionConcept 的几何约束与场核复核 opt3
+  check_semantic_model.jl 解析语义模型并校验机制端口网络
+models/kmax_semantic.toml KMAX 语义模型（G1/G2/G3、守恒合同、端口网络）
 verify/                   Node 侧：用 KMAX 原生物理做验收与搜索
   verify.mjs              多随机种子对比 基线 vs 优化（纯磁约束 / 装置默认 / 1500 eV）
   verify3.mjs             第三轮析因验收（线圈 × 运行点，200/1500 eV）
@@ -45,8 +47,10 @@ verify/                   Node 侧：用 KMAX 原生物理做验收与搜索
 data/                     记录的数据（见 data/README.md）
 tools/
   fusionconcept/          FusionConcept 的 L5 与核心物理（vendored，来源见 VENDOR.md，2026-12-19 zip 5）
+  fusionconcept/scripts/  FusionConcept 求解入口 run.jl（zip 5 原样复制，2.25 MB）
   kmax-physics/           kmax-sim 的 field.js + particles.js 副本（验收用）
 docs/report.md            方法、标定、失败案例、三轮结果与系统评估
+docs/semantic_model.md    KMAX 语义模型（G1/G2/G3、守恒合同、端口网络）说明
 docs/KMAX磁镜优化报告.docx  Word 版总报告
 ```
 
@@ -91,6 +95,25 @@ node verify/longrun.mjs 3300
 | `verify-opt2.json` / `verify-opt3.json` | 原生验收（三工况 / 析因表） |
 | `optimized-*.toml` / `convergence-*.csv` / `profile-*.csv` | 两阶段伴随优化的输出与轴向剖面 |
 | `new-system-check.txt` | 新版 FusionConcept 对 baseline/opt2/opt3 的场指标与约束裕度 |
+| `semantic_kmax/result.toml` / `semantic_kmax_100s/result.toml` | 语义模型 10 s / 100 s 求解与守恒审计结果 |
+
+## 语义模型（G1/G2/G3 声明、守恒合同、端口网络）
+
+`models/kmax_semantic.toml` 把 opt3 写成 FusionConcept 语义模型：3 个状态量（等离子体热能、粒子库存、壁热）、
+8 个守恒过程、10 个计算过程（G1 7 / G2 1 / G3 2）、5 个边界、2 个工程约束，
+以及一个包含 9 个外部端口的机制子图 `kmax_plasma_confinement`。
+能量合同覆盖 6 条 `process:store` 贡献，粒子合同覆盖端部损失/壁损失/回填 3 条贡献。
+
+```powershell
+julia --project=opt opt/check_semantic_model.jl
+julia --project=opt --startup-file=no tools/fusionconcept/scripts/run.jl ^
+  --semantic-input models/kmax_semantic.toml --run-dir data/semantic_kmax ^
+  --solve implicit --dt 0.5 --steps 20 --tol 1e-6
+```
+
+实测：隐式解 20 步收敛（scaled residual 8.44e-7）；能量账本 `balance_defect_J = 1.48e-7`（相对尺度 22.11 J），
+粒子账本 `computed`，两项约束 `met`。它是原生 Boris 验收之外的语义层审计/编辑入口，
+0D 损失率在 200 eV 运行点由原生数据标定，不能替代原生仿真。详见 [docs/semantic_model.md](docs/semantic_model.md)。
 
 ## 局限
 
